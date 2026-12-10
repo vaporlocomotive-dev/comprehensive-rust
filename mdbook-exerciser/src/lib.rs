@@ -54,6 +54,10 @@ pub fn process(output_directory: &Path, input_contents: &str) -> anyhow::Result<
                                 .all(|c| matches!(c, Component::Normal(_))),
                         "Invalid output filename: {filename:?}"
                     );
+                    anyhow::ensure!(
+                        !output_directory.is_symlink(),
+                        "Output directory is a symlink"
+                    );
                     create_dir_all(output_directory)?;
                     let root = output_directory.canonicalize()?;
                     let full_filename = output_directory.join(filename);
@@ -106,6 +110,39 @@ mod tests {
             let input = format!("<!-- File {filename} -->\n\n```text\nhello\n```\n");
             assert!(process(&root, &input).is_err());
         }
+    }
+
+    #[test]
+    fn writes_nested_output() {
+        let root = std::env::temp_dir()
+            .join(format!("mdbook-exerciser-valid-{}", std::process::id()));
+        process(&root, "<!-- File nested/example.rs -->\n\n```rust\nhello\n```\n")
+            .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(root.join("nested/example.rs")).unwrap(),
+            "hello\n"
+        );
+        std::fs::remove_file(root.join("nested/example.rs")).unwrap();
+        std::fs::remove_dir(root.join("nested")).unwrap();
+        std::fs::remove_dir(root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rejects_symlinked_output_directory() {
+        use std::os::unix::fs::symlink;
+        let parent = std::env::temp_dir()
+            .join(format!("mdbook-exerciser-root-{}", std::process::id()));
+        let target = parent.join("target");
+        std::fs::create_dir_all(&target).unwrap();
+        let root = parent.join("chapter");
+        symlink(&target, &root).unwrap();
+        assert!(
+            process(&root, "<!-- File test -->\n\n```text\nhello\n```\n").is_err()
+        );
+        std::fs::remove_file(root).unwrap();
+        std::fs::remove_dir(target).unwrap();
+        std::fs::remove_dir(parent).unwrap();
     }
 
     #[cfg(unix)]

@@ -262,6 +262,7 @@ fn create_slide_list(html_directory: PathBuf) -> Result<()> {
         let mut cmd = Command::new("git");
         cmd.arg("diff")
             .arg("--name-only")
+            .arg("-z")
             .arg(format!("{}...", base_ref))
             .arg("--")
             // Retrieve all modified files in the src directory.
@@ -271,8 +272,9 @@ fn create_slide_list(html_directory: PathBuf) -> Result<()> {
             .arg("src/*.md");
         println!("> {cmd:?}");
         let output = cmd.output().context("Failed to run git diff")?;
+        anyhow::ensure!(output.status.success(), "git diff failed");
         String::from_utf8(output.stdout)?
-            .lines()
+            .split_terminator('\0')
             .map(|line| {
                 let path = Path::new(line);
                 // We know the path starts with "src/" because of the pathspec in the
@@ -330,10 +332,11 @@ fn create_slide_list(html_directory: PathBuf) -> Result<()> {
     let output_path = tests_dir.join("src").join("slides").join("slides.list.ts");
     let mut output_content = "export const slides = [\n".to_string();
     for slide in slides {
-        output_content.push_str(&format!(
-            "  {},\n",
-            serde_json::to_string(&slide.to_string_lossy())?
-        ));
+        output_content.push_str("  \"");
+        for unit in slide.to_string_lossy().encode_utf16() {
+            output_content.push_str(&format!("\\u{unit:04x}"));
+        }
+        output_content.push_str("\",\n");
     }
     output_content.push_str("];\n");
 

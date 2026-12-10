@@ -38,6 +38,7 @@ by running:
 Commit and push to the branch again.
 """
 
+import os
 import subprocess
 
 # TODO: move the `git reset` from the action code to here. Infact, we
@@ -45,7 +46,7 @@ import subprocess
 
 # TODO: use Git plumbing commands instead of porcelain, see
 # https://mirrors.edge.kernel.org/pub/software/scm/git/docs/git.html.
-for filename in subprocess.check_output(["git", "diff", "--name-only", "-z"]).decode().split("\0"):
+for filename in os.fsdecode(subprocess.check_output(["git", "diff", "--name-only", "-z"])).split("\0"):
     if not filename.endswith(".po"):
         continue
 
@@ -54,7 +55,7 @@ for filename in subprocess.check_output(["git", "diff", "--name-only", "-z"]).de
     # `msgid` fields change when `msgmerge` is run, so there is
     # nothing to check.
     if "POT-Creation-Date" in subprocess.check_output(
-            ["git", "diff", "--unified=0", "--", filename], text=True):
+            ["git", "diff", "--unified=0", "--", filename], text=True, errors="surrogateescape"):
         print(
             f"Assuming {filename} was changed automatically, skipping msgid check"
         )
@@ -63,7 +64,7 @@ for filename in subprocess.check_output(["git", "diff", "--name-only", "-z"]).de
     changed_lines = {
         i + 1
         for i, line in enumerate(
-            subprocess.check_output(["git", "blame", "--", filename], text=True).splitlines())
+            subprocess.check_output(["git", "blame", "--", filename], text=True, errors="surrogateescape").splitlines())
         if line.startswith("00000000")
     }
 
