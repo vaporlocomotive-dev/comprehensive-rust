@@ -17,7 +17,7 @@ use log::{info, trace};
 use pulldown_cmark::{Event, Parser, Tag, TagEnd};
 use std::fs::{File, create_dir_all};
 use std::io::Write;
-use std::path::Path;
+use std::path::{Component, Path};
 
 const FILENAME_START: &str = "<!-- File ";
 const FILENAME_END: &str = " -->";
@@ -36,22 +36,43 @@ pub fn process(output_directory: &Path, input_contents: &str) -> anyhow::Result<
         match event {
             Event::Html(html) => {
                 let html = html.trim();
-                if html.starts_with(FILENAME_START) && html.ends_with(FILENAME_END) {
-                    next_filename = Some(
-                        html[FILENAME_START.len()..html.len() - FILENAME_END.len()]
-                            .to_string(),
-                    );
+                if let Some(filename) = html
+                    .strip_prefix(FILENAME_START)
+                    .and_then(|s| s.strip_suffix(FILENAME_END))
+                {
+                    next_filename = Some(filename.to_string());
                     info!("Next file: {:?}:", next_filename);
                 }
             }
             Event::Start(Tag::CodeBlock(x)) => {
                 info!("Start {:?}", x);
                 if let Some(filename) = &next_filename {
+                    anyhow::ensure!(
+                        !filename.is_empty()
+                            && Path::new(filename)
+                                .components()
+                                .all(|c| matches!(c, Component::Normal(_))),
+                        "Invalid output filename: {filename:?}"
+                    );
+                    create_dir_all(output_directory)?;
+                    let root = output_directory.canonicalize()?;
                     let full_filename = output_directory.join(filename);
                     info!("Opening {:?}", full_filename);
-                    if let Some(directory) = full_filename.parent() {
-                        create_dir_all(directory)?;
+                    if let Some(directory) = Path::new(filename).parent() {
+                        let mut current = root.clone();
+                        for component in directory.components() {
+                            current.push(component.as_os_str());
+                            anyhow::ensure!(
+                                !current.is_symlink(),
+                                "Output directory is a symlink"
+                            );
+                            create_dir_all(&current)?;
+                        }
                     }
+                    anyhow::ensure!(
+                        !full_filename.is_symlink(),
+                        "Output file is a symlink"
+                    );
                     current_file = Some(File::create(full_filename)?);
                     next_filename = None;
                 }
@@ -71,4 +92,38 @@ pub fn process(output_directory: &Path, input_contents: &str) -> anyhow::Result<
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejects_paths_outside_output_directory() {
+        let root = std::env::temp_dir()
+            .join(format!("mdbook-exerciser-{}", std::process::id()));
+        for filename in ["../outside", "/tmp/outside"] {
+            let input = format!("<!-- File {filename} -->\n\n```text\nhello\n```\n");
+            assert!(process(&root, &input).is_err());
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rejects_symlinked_output_file() {
+        use std::os::unix::fs::symlink;
+        let root = std::env::temp_dir()
+            .join(format!("mdbook-exerciser-link-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let target = root.join("target");
+        std::fs::write(&target, "original").unwrap();
+        symlink(&target, root.join("link")).unwrap();
+        assert!(
+            process(&root, "<!-- File link -->\n\n```text\nchanged\n```\n").is_err()
+        );
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "original");
+        std::fs::remove_file(root.join("link")).unwrap();
+        std::fs::remove_file(target).unwrap();
+        std::fs::remove_dir(root).unwrap();
+    }
 }

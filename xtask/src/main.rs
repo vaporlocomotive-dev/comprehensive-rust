@@ -330,7 +330,10 @@ fn create_slide_list(html_directory: PathBuf) -> Result<()> {
     let output_path = tests_dir.join("src").join("slides").join("slides.list.ts");
     let mut output_content = "export const slides = [\n".to_string();
     for slide in slides {
-        output_content.push_str(&format!("  \"{}\",\n", slide.display()));
+        output_content.push_str(&format!(
+            "  {},\n",
+            serde_json::to_string(&slide.to_string_lossy())?
+        ));
     }
     output_content.push_str("];\n");
 

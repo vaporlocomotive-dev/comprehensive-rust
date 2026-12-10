@@ -38,14 +38,14 @@ by running:
 Commit and push to the branch again.
 """
 
-import os
+import subprocess
 
 # TODO: move the `git reset` from the action code to here. Infact, we
 # should be able to determine this with read-only operations.
 
 # TODO: use Git plumbing commands instead of porcelain, see
 # https://mirrors.edge.kernel.org/pub/software/scm/git/docs/git.html.
-for filename in os.popen("git diff --name-only").read().split():
+for filename in subprocess.check_output(["git", "diff", "--name-only", "-z"]).decode().split("\0"):
     if not filename.endswith(".po"):
         continue
 
@@ -53,8 +53,8 @@ for filename in os.popen("git diff --name-only").read().split():
     # is the result of `msgmerge --update`. It is expected that the
     # `msgid` fields change when `msgmerge` is run, so there is
     # nothing to check.
-    if "POT-Creation-Date" in os.popen(
-            f"git diff --unified=0 {filename}").read():
+    if "POT-Creation-Date" in subprocess.check_output(
+            ["git", "diff", "--unified=0", "--", filename], text=True):
         print(
             f"Assuming {filename} was changed automatically, skipping msgid check"
         )
@@ -63,7 +63,7 @@ for filename in os.popen("git diff --name-only").read().split():
     changed_lines = {
         i + 1
         for i, line in enumerate(
-            os.popen(f"git blame {filename}").readlines())
+            subprocess.check_output(["git", "blame", "--", filename], text=True).splitlines())
         if line.startswith("00000000")
     }
 
