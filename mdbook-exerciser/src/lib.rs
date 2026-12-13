@@ -49,6 +49,7 @@ pub fn process(output_directory: &Path, input_contents: &str) -> anyhow::Result<
                 if let Some(filename) = &next_filename {
                     anyhow::ensure!(
                         !filename.is_empty()
+                            && !filename.contains('\0')
                             && Path::new(filename)
                                 .components()
                                 .all(|c| matches!(c, Component::Normal(_))),
@@ -60,7 +61,7 @@ pub fn process(output_directory: &Path, input_contents: &str) -> anyhow::Result<
                     );
                     create_dir_all(output_directory)?;
                     let root = output_directory.canonicalize()?;
-                    let full_filename = output_directory.join(filename);
+                    let full_filename = root.join(filename);
                     info!("Opening {:?}", full_filename);
                     if let Some(directory) = Path::new(filename).parent() {
                         let mut current = root.clone();
@@ -72,6 +73,10 @@ pub fn process(output_directory: &Path, input_contents: &str) -> anyhow::Result<
                             );
                             create_dir_all(&current)?;
                         }
+                        anyhow::ensure!(
+                            current.canonicalize()?.starts_with(&root),
+                            "Output directory escapes root"
+                        );
                     }
                     anyhow::ensure!(
                         !full_filename.is_symlink(),
@@ -162,5 +167,27 @@ mod tests {
         std::fs::remove_file(root.join("link")).unwrap();
         std::fs::remove_file(target).unwrap();
         std::fs::remove_dir(root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rejects_nested_symlinked_directory() {
+        use std::os::unix::fs::symlink;
+        let parent = std::env::temp_dir()
+            .join(format!("mdbook-exerciser-nested-link-{}", std::process::id()));
+        let outside = parent.join("outside");
+        let root = parent.join("root");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::create_dir_all(&root).unwrap();
+        symlink(&outside, root.join("nested")).unwrap();
+        assert!(
+            process(&root, "<!-- File nested/escape.rs -->\n\n```rust\nhi\n```\n")
+                .is_err()
+        );
+        assert!(!outside.join("escape.rs").exists());
+        std::fs::remove_file(root.join("nested")).unwrap();
+        std::fs::remove_dir(root).unwrap();
+        std::fs::remove_dir(outside).unwrap();
+        std::fs::remove_dir(parent).unwrap();
     }
 }

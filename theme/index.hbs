@@ -98,7 +98,7 @@
             const default_theme = window.matchMedia("(prefers-color-scheme: dark)").matches ? default_dark_theme : default_light_theme;
             let theme;
             try { theme = localStorage.getItem('mdbook-theme'); } catch(e) { }
-            if (theme === null || theme === undefined) { theme = default_theme; }
+            if (!theme || !/^[A-Za-z0-9_-]+$/.test(theme)) { theme = default_theme; }
             const html = document.documentElement;
             html.classList.remove('{{ default_theme }}')
             html.classList.add(theme);
@@ -202,27 +202,27 @@
                               <a id="uk">Ukrainian (українська)</a>
                           </button></li>
                         </ul>
-                        <script>
+                        <script data-language="{{ language }}" data-path-to-root="{{ path_to_root }}" data-path="{{ path }}">
+                          const langScriptData = document.currentScript.dataset;
+                          const currentLang = langScriptData.language;
                           let langToggle = document.getElementById("language-toggle");
                           let langList = document.getElementById("language-list");
                           langToggle.addEventListener("click", (event) => {
                               langList.style.display = langList.style.display == "block" ? "none" : "block";
                           });
-                          let selectedLang = document.getElementById("{{ language }}");
+                          let selectedLang = document.getElementById(currentLang);
                           if (selectedLang) {
                               selectedLang.parentNode.classList.add("theme-selected");
                           }
 
                           // The path to the root, taking the current
                           // language into account.
-                          {{#if (eq language "en")}}
-                          let full_path_to_root = "{{ path_to_root }}";
-                          {{else}}
-                          let full_path_to_root = "{{ path_to_root }}../";
-                          {{/if}}
+                          let full_path_to_root = currentLang === "en"
+                              ? langScriptData.pathToRoot
+                              : `${langScriptData.pathToRoot}../`;
                           // The page path (mdbook only gives us
                           // access to the path to the Markdown file).
-                          let path = "{{ path }}".replace(/\.md$/, ".html");
+                          let path = langScriptData.path.replace(/\.md$/, ".html");
                           for (let lang of langList.querySelectorAll("a")) {
                               if (lang.id == "en") {
                                   lang.href = `${full_path_to_root}${path}`;
@@ -235,10 +235,13 @@
                           langList.querySelectorAll("li").forEach(function(li) {
                             li.addEventListener("click", function(event) {
                               event.preventDefault();
-        
+
                               let link = this.querySelector("a");
                               if (link && window.location.href !== link.href) {
-                                window.location.href = link.href;
+                                let targetUrl = new URL(link.href, window.location.href);
+                                if (targetUrl.origin === window.location.origin) {
+                                  window.location.href = targetUrl.href;
+                                }
                               }
                             });
                           });
@@ -257,13 +260,13 @@
                         {{#if git_repository_edit_url}}
                         {{#if (eq language "en")}}
                         <a href="{{git_repository_edit_url}}" title="Suggest an edit" aria-label="Suggest an edit"
-                           rel="edit" target="_blank">
+                           rel="edit noopener noreferrer" target="_blank">
                             {{fa "solid" "pencil" "git-edit-button"}}
                         </a>
                         {{else}}
                         <a href="https://github.com/google/comprehensive-rust/edit/main/po/{{language}}.po"
                            title="Suggest an edit to the translation" aria-label="Suggest an edit to the translation"
-                           rel="edit" target="_blank">
+                           rel="edit noopener noreferrer" target="_blank">
                             {{fa "solid" "pencil" "git-edit-button"}}
                         </a>
                         {{/if}}
@@ -441,10 +444,22 @@
                 const fragmentMap =
                     {{{fragment_map}}}
                 ;
-                const target = fragmentMap[window.location.hash];
-                if (target) {
+                const target = Object.prototype.hasOwnProperty.call(
+                    fragmentMap,
+                    window.location.hash,
+                )
+                    ? fragmentMap[window.location.hash]
+                    : null;
+                if (typeof target === "string") {
                     let url = new URL(target, window.location.href);
-                    window.location.replace(url.href);
+                    if (
+                        url.origin === window.location.origin &&
+                        (url.protocol === "http:" ||
+                            url.protocol === "https:" ||
+                            url.protocol === "file:")
+                    ) {
+                        window.location.replace(url.href);
+                    }
                 }
             });
         </script>

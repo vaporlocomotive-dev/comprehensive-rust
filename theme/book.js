@@ -279,6 +279,26 @@ function mdbook_something_else_has_focus(e) {
         block.classList.add('hljs');
     });
 
+    function setTemplateContent(element, templateId) {
+        const template = document.getElementById(templateId);
+        if (template && template.content) {
+            element.replaceChildren(template.content.cloneNode(true));
+        }
+    }
+
+    function appendTemplateContent(element, templateId) {
+        const template = document.getElementById(templateId);
+        if (template && template.content) {
+            element.appendChild(template.content.cloneNode(true));
+        }
+    }
+
+    function createTooltipElement() {
+        const tooltip = document.createElement('i');
+        tooltip.className = 'tooltiptext';
+        return tooltip;
+    }
+
     Array.from(document.querySelectorAll('code.hljs')).forEach(function(block) {
 
         const lines = Array.from(block.querySelectorAll('.boring'));
@@ -290,23 +310,25 @@ function mdbook_something_else_has_focus(e) {
 
         const buttons = document.createElement('div');
         buttons.className = 'buttons';
-        buttons.innerHTML = '<button title="Show hidden lines" \
-aria-label="Show hidden lines"></button>';
-        buttons.firstChild.innerHTML = document.getElementById('fa-eye').innerHTML;
+        const toggleButton = document.createElement('button');
+        toggleButton.title = 'Show hidden lines';
+        toggleButton.setAttribute('aria-label', 'Show hidden lines');
+        setTemplateContent(toggleButton, 'fa-eye');
+        buttons.appendChild(toggleButton);
 
         // add expand button
         const pre_block = block.parentNode;
         pre_block.insertBefore(buttons, pre_block.firstChild);
 
-        buttons.firstChild.addEventListener('click', function(e) {
+        toggleButton.addEventListener('click', function(e) {
             if (this.title === 'Show hidden lines') {
-                this.innerHTML = document.getElementById('fa-eye-slash').innerHTML;
+                setTemplateContent(this, 'fa-eye-slash');
                 this.title = 'Hide lines';
                 this.setAttribute('aria-label', e.target.title);
 
                 block.classList.remove('hide-boring');
             } else if (this.title === 'Hide lines') {
-                this.innerHTML = document.getElementById('fa-eye').innerHTML;
+                setTemplateContent(this, 'fa-eye');
                 this.title = 'Show hidden lines';
                 this.setAttribute('aria-label', e.target.title);
 
@@ -330,7 +352,7 @@ aria-label="Show hidden lines"></button>';
                 clipButton.className = 'clip-button';
                 clipButton.title = 'Copy to clipboard';
                 clipButton.setAttribute('aria-label', clipButton.title);
-                clipButton.innerHTML = '<i class="tooltiptext"></i>';
+                clipButton.appendChild(createTooltipElement());
 
                 buttons.insertBefore(clipButton, buttons.firstChild);
             }
@@ -352,7 +374,7 @@ aria-label="Show hidden lines"></button>';
         runCodeButton.hidden = true;
         runCodeButton.title = 'Run this code';
         runCodeButton.setAttribute('aria-label', runCodeButton.title);
-        runCodeButton.innerHTML = document.getElementById('fa-play').innerHTML;
+        setTemplateContent(runCodeButton, 'fa-play');
 
         buttons.insertBefore(runCodeButton, buttons.firstChild);
         runCodeButton.addEventListener('click', () => {
@@ -362,7 +384,7 @@ aria-label="Show hidden lines"></button>';
         if (window.playground_copyable) {
             const copyCodeClipboardButton = document.createElement('button');
             copyCodeClipboardButton.className = 'clip-button';
-            copyCodeClipboardButton.innerHTML = '<i class="tooltiptext"></i>';
+            copyCodeClipboardButton.appendChild(createTooltipElement());
             copyCodeClipboardButton.title = 'Copy to clipboard';
             copyCodeClipboardButton.setAttribute('aria-label', copyCodeClipboardButton.title);
 
@@ -375,8 +397,7 @@ aria-label="Show hidden lines"></button>';
             undoChangesButton.className = 'reset-button';
             undoChangesButton.title = 'Undo changes';
             undoChangesButton.setAttribute('aria-label', undoChangesButton.title);
-            undoChangesButton.innerHTML +=
-                document.getElementById('fa-clock-rotate-left').innerHTML;
+            appendTemplateContent(undoChangesButton, 'fa-clock-rotate-left');
 
             buttons.insertBefore(undoChangesButton, buttons.firstChild);
 
@@ -404,10 +425,21 @@ aria-label="Show hidden lines"></button>';
         highlight: document.querySelector('#mdbook-highlight-css'),
     };
 
+    function getThemeButton(name) {
+        const element = document.getElementById('mdbook-theme-' + name);
+        if (element && element.tagName === 'BUTTON' && themePopup.contains(element)) {
+            return element;
+        }
+        return null;
+    }
+
     function showThemes() {
         themePopup.style.display = 'block';
         themeToggleButton.setAttribute('aria-expanded', true);
-        themePopup.querySelector('button#mdbook-theme-' + get_theme()).focus();
+        const button = getThemeButton(get_theme());
+        if (button) {
+            button.focus();
+        }
     }
 
     function updateThemeSelected() {
@@ -415,12 +447,14 @@ aria-label="Show hidden lines"></button>';
             el.classList.remove('theme-selected');
         });
         const selected = get_saved_theme() ?? 'default_theme';
-        let element = themePopup.querySelector('button#mdbook-theme-' + selected);
+        let element = getThemeButton(selected);
         if (element === null) {
             // Fall back in case there is no "Default" item.
-            element = themePopup.querySelector('button#mdbook-theme-' + get_theme());
+            element = getThemeButton(get_theme());
         }
-        element.classList.add('theme-selected');
+        if (element) {
+            element.classList.add('theme-selected');
+        }
     }
 
     function hideThemes() {

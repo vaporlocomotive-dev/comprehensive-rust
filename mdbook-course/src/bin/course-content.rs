@@ -13,10 +13,29 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use anyhow::{Context, ensure};
 use mdbook_course::course::Courses;
 use mdbook_driver::MDBook;
 use std::fs;
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
+
+fn resolve_source_path(src_root: &Path, path: &Path) -> anyhow::Result<PathBuf> {
+    ensure!(
+        !path.as_os_str().is_empty()
+            && path.components().all(|c| matches!(c, Component::Normal(_))),
+        "Invalid slide source path: {:?}",
+        path
+    );
+    let candidate = src_root.join(path).canonicalize().with_context(|| {
+        format!("Unable to resolve slide source path {:?}", path)
+    })?;
+    ensure!(
+        candidate.starts_with(src_root),
+        "Slide source path escapes src/: {:?}",
+        path
+    );
+    Ok(candidate)
+}
 
 fn main() {
     pretty_env_logger::init();
@@ -25,7 +44,9 @@ fn main() {
     let (courses, _) = Courses::extract_structure(mdbook.book)
         .expect("Unable to extract course structure");
 
-    let src_dir = Path::new("src");
+    let src_dir = Path::new("src")
+        .canonicalize()
+        .expect("Unable to canonicalize src directory");
     for course in &courses {
         println!("# COURSE: {}", course.name);
         for session in course {
@@ -35,12 +56,41 @@ fn main() {
                 for slide in segment {
                     println!("# SLIDE: {}", slide.name);
                     for path in &slide.source_paths {
-                        let content =
-                            fs::read_to_string(src_dir.join(path)).unwrap();
+                        let resolved = resolve_source_path(&src_dir, path)
+                            .expect("Invalid slide source path");
+                        let content = fs::read_to_string(resolved).unwrap();
                         println!("{}", content);
                     }
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejects_escaping_slide_source_paths() {
+        let base = std::env::temp_dir()
+            .join(format!("mdbook-course-src-{}", std::process::id()));
+        let src = base.join("src");
+        fs::create_dir_all(&src).unwrap();
+        fs::write(src.join("ok.md"), "# ok").unwrap();
+        fs::write(base.join("secret.md"), "# secret").unwrap();
+        let src_canon = src.canonicalize().unwrap();
+
+        assert_eq!(
+            resolve_source_path(&src_canon, Path::new("ok.md")).unwrap(),
+            src_canon.join("ok.md")
+        );
+        assert!(resolve_source_path(&src_canon, Path::new("../secret.md")).is_err());
+        assert!(resolve_source_path(&src_canon, Path::new("/etc/hosts")).is_err());
+
+        fs::remove_file(src.join("ok.md")).unwrap();
+        fs::remove_file(base.join("secret.md")).unwrap();
+        fs::remove_dir(src).unwrap();
+        fs::remove_dir(base).unwrap();
     }
 }

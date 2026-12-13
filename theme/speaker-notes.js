@@ -81,6 +81,9 @@
 
   // Handle broadcast messages
   speakerNotesChannel.onmessage = (event) => {
+    if (event.origin && event.origin !== window.location.origin) {
+      return;
+    }
     if (detectWindowMode() == WindowMode.SpeakerNotes) {
       // Messages for the speaker notes window
       if (event.data == BroadcastMessage.Ping) {
@@ -142,6 +145,13 @@
     applyInlinePopupStyle();
   }
 
+  function setIconFromTemplate(element, templateId) {
+    const template = document.getElementById(templateId);
+    if (template && template.content) {
+      element.replaceChildren(template.content.cloneNode(true));
+    }
+  }
+
   // Create controls for a regular page.
   function setupRegularPage() {
     // Set-up a detector for speaker notes windows that pings
@@ -154,7 +164,7 @@
     popIn.setAttribute("title", "Close speaker notes");
     popIn.setAttribute("aria-label", "Close speaker notes");
     popIn.classList.add("icon-button");
-    popIn.innerHTML = document.getElementById("fa-xmark").innerHTML;
+    setIconFromTemplate(popIn, "fa-xmark");
     popIn.addEventListener("click", (event) => {
       // Send a message to the speaker notes to close itself
       speakerNotesChannel.postMessage(BroadcastMessage.CloseNotes);
@@ -202,9 +212,7 @@
         );
       }
     });
-    popOut.innerHTML = document.getElementById(
-      "fa-arrow-up-right-from-square",
-    ).innerHTML;
+    setIconFromTemplate(popOut, "fa-arrow-up-right-from-square");
     summary.append(popOut);
   }
 
@@ -271,11 +279,22 @@
 
   // This will fire on _other_ open windows when we change window.localStorage.
   window.addEventListener("storage", (event) => {
+    if (event.storageArea !== window.localStorage) {
+      return;
+    }
     switch (event.key) {
       case "currentPage":
-        if (getSpeakerNotesState() == NotesState.Popup) {
+        if (
+          getSpeakerNotesState() == NotesState.Popup &&
+          typeof event.newValue === "string" &&
+          event.newValue.startsWith("/") &&
+          !event.newValue.startsWith("//")
+        ) {
           // We link all windows when we are showing speaker notes.
-          window.location.pathname = event.newValue;
+          const target = new URL(event.newValue, window.location.origin);
+          if (target.origin === window.location.origin) {
+            window.location.pathname = target.pathname;
+          }
         }
         break;
     }

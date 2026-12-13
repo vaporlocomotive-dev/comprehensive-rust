@@ -48,16 +48,38 @@ class InvalidRedirectEntry:
         return f"{self.line} ({self.error})"
 
 
+def is_safe_relative_redirect(path):
+    if not path or "\0" in path or "\\" in path or "://" in path:
+        return False
+    if os.path.isabs(path) or path.startswith("/"):
+        return False
+    return True
+
+
+def is_within_directory(path, root):
+    root_real = os.path.realpath(root)
+    path_real = os.path.realpath(path)
+    return path_real == root_real or path_real.startswith(root_real + os.sep)
+
+
 def md_to_html_redirect_source(md_file):
     return md_file.replace("src/", "", 1).replace(".md", ".html")
 
 
 def html_redirect_target_to_md(redirect_source, redirect_target):
-    redirect_source_directory = os.path.join("src",
-                                             os.path.dirname(redirect_source))
+    if not (is_safe_relative_redirect(redirect_source)
+            and is_safe_relative_redirect(redirect_target)):
+        return None
+    redirect_source_directory = os.path.normpath(
+        os.path.join("src", os.path.dirname(redirect_source)))
+    if not is_within_directory(redirect_source_directory, "src"):
+        return None
     redirect_target_md_file = redirect_target.replace(".html", ".md")
-    return os.path.normpath(
+    candidate = os.path.normpath(
         os.path.join(redirect_source_directory, redirect_target_md_file))
+    if not is_within_directory(candidate, "src"):
+        return None
+    return candidate
 
 
 def main():
@@ -74,20 +96,27 @@ def main():
         print(f"Error: {repo_root} is not a directory")
         sys.exit(1)
 
+    if not commit or commit.startswith("-"):
+        print(f"Error: invalid commit ref {commit!r}")
+        sys.exit(1)
+
     # Change to repo root to run git commands and find book.toml
     os.chdir(repo_root)
 
     # Get deleted .md files under src/
     try:
-        diff_output = subprocess.check_output(
-            ["git", "diff", commit, "--diff-filter=D", "--name-only"],
-            text=True)
+        diff_res = subprocess.run(
+            ["git", "diff", "--diff-filter=D", "--name-only", "-z", commit, "--"],
+            shell=False,
+            check=True,
+            stdout=subprocess.PIPE,
+        )
     except subprocess.CalledProcessError as e:
         print(f"Error running git diff: {e}")
         sys.exit(1)
 
     deleted_files = [
-        f for f in diff_output.splitlines()
+        f for f in os.fsdecode(diff_res.stdout).split("\0")
         if f.startswith("src/") and f.endswith(".md")
     ]
 
@@ -141,6 +170,13 @@ def main():
 
             redirect_target_md = html_redirect_target_to_md(
                 redirect_source, redirect_target)
+            if redirect_target_md is None:
+                invalid_redirect_entries.append(
+                    InvalidRedirectEntry(
+                        line,
+                        f"{redirect_source} -> {redirect_target}: redirect escapes src/",
+                    ))
+                continue
             if not os.path.exists(redirect_target_md):
                 invalid_redirect_entries.append(
                     InvalidRedirectEntry(

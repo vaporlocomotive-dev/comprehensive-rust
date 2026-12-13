@@ -13,7 +13,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use anyhow::Context;
+use anyhow::{Context, ensure};
 use log::trace;
 use mdbook_exerciser::process;
 use mdbook_renderer::RenderContext;
@@ -21,7 +21,7 @@ use mdbook_renderer::book::{Book, BookItem};
 use serde::{Deserialize, Serialize};
 use std::fs::{create_dir, remove_dir_all};
 use std::io::stdin;
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "kebab-case")]
@@ -41,6 +41,7 @@ fn main() -> anyhow::Result<()> {
         .context("Missing output.exerciser configuration")?;
 
     let output_directory = Path::new(&config.output_directory);
+    ensure!(!output_directory.is_symlink(), "Output directory is a symlink");
 
     let _ = remove_dir_all(output_directory);
     create_dir(output_directory).with_context(|| {
@@ -52,6 +53,25 @@ fn main() -> anyhow::Result<()> {
     Ok(())
 }
 
+fn chapter_output_dir(
+    output_directory: &Path,
+    chapter_path: &Path,
+) -> anyhow::Result<PathBuf> {
+    let stem = chapter_path
+        .file_stem()
+        .with_context(|| format!("Chapter {:?} has no file stem", chapter_path))?;
+    let mut components = Path::new(stem).components();
+    ensure!(
+        matches!(
+            (components.next(), components.next()),
+            (Some(Component::Normal(_)), None)
+        ),
+        "Invalid chapter output directory name: {:?}",
+        stem
+    );
+    Ok(output_directory.join(stem))
+}
+
 fn process_all(book: &Book, output_directory: &Path) -> anyhow::Result<()> {
     for item in book.iter() {
         if let BookItem::Chapter(chapter) = item {
@@ -60,13 +80,36 @@ fn process_all(book: &Book, output_directory: &Path) -> anyhow::Result<()> {
                 // Put the exercises in a subdirectory named after the chapter file,
                 // without its parent directories.
                 let chapter_output_directory =
-                    output_directory.join(chapter_path.file_stem().with_context(
-                        || format!("Chapter {:?} has no file stem", chapter_path),
-                    )?);
+                    chapter_output_dir(output_directory, chapter_path)?;
                 process(&chapter_output_directory, &chapter.content)?;
             }
         }
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolves_normal_chapter_output_dir() {
+        let root = Path::new("exercises");
+        assert_eq!(
+            chapter_output_dir(root, Path::new("day-1/exercise.md")).unwrap(),
+            PathBuf::from("exercises/exercise")
+        );
+    }
+
+    #[test]
+    fn rejects_traversal_chapter_stems() {
+        let root = Path::new("exercises");
+        for bad in ["...md", "dir/...md", "..md", "..", "."] {
+            assert!(
+                chapter_output_dir(root, Path::new(bad)).is_err(),
+                "expected {bad:?} to be rejected"
+            );
+        }
+    }
 }

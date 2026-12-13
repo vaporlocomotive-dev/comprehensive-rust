@@ -20,9 +20,9 @@
 //! `cargo xtask install-tools` and the logic defined here will install
 //! the tools.
 
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Context, Result, anyhow, ensure};
 use clap::{Parser, Subcommand};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 use std::{env, fs};
 use walkdir::WalkDir;
@@ -258,7 +258,8 @@ fn create_slide_list(html_directory: PathBuf) -> Result<()> {
         println!("CI environment detected, checking only modified slides.");
         // GITHUB_BASE_REF is available in PRs. Default to 'main' for other CI
         // contexts.
-        let base_ref = env::var("GITHUB_BASE_REF").unwrap_or("main".to_string());
+        let base_ref =
+            resolve_base_ref(env::var("GITHUB_BASE_REF").ok().as_deref())?;
         let mut cmd = Command::new("git");
         cmd.arg("diff")
             .arg("--name-only")
@@ -275,16 +276,22 @@ fn create_slide_list(html_directory: PathBuf) -> Result<()> {
         anyhow::ensure!(output.status.success(), "git diff failed");
         String::from_utf8(output.stdout)?
             .split_terminator('\0')
-            .map(|line| {
+            .filter_map(|line| {
                 let path = Path::new(line);
                 // We know the path starts with "src/" because of the pathspec in the
                 // `git diff` command, and we need it relative to the html base
                 // directory
-                let stripped_path = path.strip_prefix("src").unwrap();
+                let stripped_path = path.strip_prefix("src").ok()?;
+                if !stripped_path
+                    .components()
+                    .all(|c| matches!(c, Component::Normal(_)))
+                {
+                    return None;
+                }
                 let mut html_path = stripped_path.to_path_buf();
                 // replace the .md extension with .html
                 html_path.set_extension("html");
-                html_path
+                Some(html_path)
             })
             .collect()
     } else {
@@ -373,12 +380,38 @@ fn run_rust_tests() -> Result<()> {
     run_command(&mut cmd)
 }
 
+fn resolve_base_ref(raw: Option<&str>) -> Result<String> {
+    let base_ref = match raw {
+        Some(s) if !s.is_empty() => s,
+        _ => "main",
+    };
+    ensure!(
+        !base_ref.starts_with('-')
+            && !base_ref.contains("..")
+            && !base_ref.chars().any(|c| c.is_control() || c.is_whitespace()),
+        "Invalid GITHUB_BASE_REF: {base_ref:?}"
+    );
+    Ok(base_ref.to_string())
+}
+
+fn validate_language(language: &str) -> Result<()> {
+    let mut chars = language.chars();
+    let valid = chars.next().is_some_and(|c| c.is_ascii_alphanumeric())
+        && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'));
+    ensure!(valid, "Invalid language code: {language:?}");
+    Ok(())
+}
+
 fn run_mdbook_command(
     subcommand: &str,
     language: Option<String>,
     output_arg: Option<PathBuf>,
 ) -> Result<()> {
     let workspace_root = Path::new(env!("CARGO_WORKSPACE_DIR"));
+
+    if let Some(language) = &language {
+        validate_language(language)?;
+    }
 
     let mut cmd = Command::new("mdbook");
     cmd.current_dir(workspace_root).arg(subcommand);
@@ -389,7 +422,7 @@ fn run_mdbook_command(
     }
 
     cmd.arg("-d");
-    cmd.arg(get_output_dir(language, output_arg));
+    cmd.arg(get_output_dir(language, output_arg)?);
 
     run_command(&mut cmd)
 }
@@ -407,14 +440,20 @@ fn build(language: Option<String>, output_arg: Option<PathBuf>) -> Result<()> {
     run_mdbook_command("build", language, output_arg)
 }
 
-fn get_output_dir(language: Option<String>, output_arg: Option<PathBuf>) -> PathBuf {
+fn get_output_dir(
+    language: Option<String>,
+    output_arg: Option<PathBuf>,
+) -> Result<PathBuf> {
     // If the 'output' arg is specified by the caller, use that, otherwise output to
     // the 'book/' directory (or the 'book/xx' directory if a language was
     // specified).
     if let Some(d) = output_arg {
-        d
+        Ok(d)
+    } else if let Some(lang) = language {
+        validate_language(&lang)?;
+        Ok(Path::new("book").join(lang))
     } else {
-        Path::new("book").join(language.unwrap_or("".to_string()))
+        Ok(PathBuf::from("book"))
     }
 }
 
@@ -471,5 +510,27 @@ mod tests {
             format_slide_list(&slides),
             "export const slides = [\n  \"a\\u000ab\\u000dc\\u0000d\\u2028e\\u2029f\\ud83e\\udd80.html\",\n];\n"
         );
+    }
+
+    #[test]
+    fn resolves_and_validates_base_ref() {
+        assert_eq!(resolve_base_ref(None).unwrap(), "main");
+        assert_eq!(resolve_base_ref(Some("")).unwrap(), "main");
+        assert_eq!(resolve_base_ref(Some("release/1.0")).unwrap(), "release/1.0");
+        for bad in ["--output=evil", "-n", "main..HEAD", "a b", "main\n"] {
+            assert!(resolve_base_ref(Some(bad)).is_err());
+        }
+    }
+
+    #[test]
+    fn validates_language_output_dir() {
+        assert_eq!(get_output_dir(None, None).unwrap(), PathBuf::from("book"));
+        assert_eq!(
+            get_output_dir(Some("pt-BR".into()), None).unwrap(),
+            PathBuf::from("book/pt-BR")
+        );
+        for bad in ["../escape", "/tmp/evil", "-flag", "en/sub", ""] {
+            assert!(get_output_dir(Some(bad.into()), None).is_err());
+        }
     }
 }
