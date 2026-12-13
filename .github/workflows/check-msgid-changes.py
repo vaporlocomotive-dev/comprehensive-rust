@@ -38,54 +38,89 @@ by running:
 Commit and push to the branch again.
 """
 
+import io
 import os
 import subprocess
+import sys
 
-# TODO: move the `git reset` from the action code to here. Infact, we
-# should be able to determine this with read-only operations.
 
-# TODO: use Git plumbing commands instead of porcelain, see
-# https://mirrors.edge.kernel.org/pub/software/scm/git/docs/git.html.
-for filename in os.fsdecode(subprocess.check_output(["git", "diff", "--name-only", "-z"])).split("\0"):
-    if not filename.endswith(".po"):
-        continue
+def main():
+    # TODO: move the `git reset` from the action code to here. Infact, we
+    # should be able to determine this with read-only operations.
 
-    # If POT-Creation-Date has changed, then we assume that the commit
-    # is the result of `msgmerge --update`. It is expected that the
-    # `msgid` fields change when `msgmerge` is run, so there is
-    # nothing to check.
-    if "POT-Creation-Date" in subprocess.check_output(
-            ["git", "diff", "--unified=0", "--", filename], text=True, errors="surrogateescape"):
-        print(
-            f"Assuming {filename} was changed automatically, skipping msgid check"
+    # TODO: use Git plumbing commands instead of porcelain, see
+    # https://mirrors.edge.kernel.org/pub/software/scm/git/docs/git.html.
+    diff_names = subprocess.run(
+        ["git", "diff", "--name-only", "--diff-filter=d", "-z"],
+        shell=False,
+        check=True,
+        stdout=subprocess.PIPE,
+    )
+    for filename in os.fsdecode(diff_names.stdout).split("\0"):
+        if not filename.endswith(".po"):
+            continue
+
+        # If POT-Creation-Date has changed, then we assume that the commit
+        # is the result of `msgmerge --update`. It is expected that the
+        # `msgid` fields change when `msgmerge` is run, so there is
+        # nothing to check.
+        diff_content = subprocess.run(
+            ["git", "diff", "--unified=0", "--", filename],
+            shell=False,
+            check=True,
+            stdout=subprocess.PIPE,
+            text=True,
+            errors="surrogateescape",
         )
-        continue
+        if "POT-Creation-Date" in diff_content.stdout:
+            print(
+                f"Assuming {filename} was changed automatically, skipping msgid check"
+            )
+            continue
 
-    changed_lines = {
-        i + 1
-        for i, line in enumerate(
-            subprocess.check_output(["git", "blame", "--", filename], text=True, errors="surrogateescape").splitlines())
-        if line.startswith("00000000")
-    }
+        blame = subprocess.run(
+            ["git", "blame", "--", filename],
+            shell=False,
+            check=True,
+            stdout=subprocess.PIPE,
+            text=True,
+            errors="surrogateescape",
+        )
+        changed_lines = {
+            i + 1
+            for i, line in enumerate(io.StringIO(blame.stdout).readlines())
+            if line.startswith("00000000")
+        }
 
-    # Look for a changed line between `msgid` and `msgstr`.
-    saw_msgid = False
-    with open(filename, "r") as f:
-        line = f.readline()
-        line_number = 1
-
-        while line:
-            if line.startswith("msgid"):
-                saw_msgid = True
-            elif line.startswith("msgstr"):
-                saw_msgid = False
-
-            if saw_msgid and line_number in changed_lines:
-                print(f"Changed msgid in file {filename}:{line_number}!")
-                print(
-                    "Please read https://github.com/google/comprehensive-rust/blob/main/TRANSLATIONS.md#creating-and-updating-translations."
-                )
-                exit(1)
-
-            line_number += 1
+        # Look for a changed line between `msgid` and `msgstr`.
+        saw_msgid = False
+        with open(
+                filename,
+                "r",
+                encoding="utf-8",
+                errors="surrogateescape",
+        ) as f:
             line = f.readline()
+            line_number = 1
+
+            while line:
+                if line.startswith("msgid"):
+                    saw_msgid = True
+                elif line.startswith("msgstr"):
+                    saw_msgid = False
+
+                if saw_msgid and line_number in changed_lines:
+                    print(f"Changed msgid in file {filename}:{line_number}!")
+                    print(
+                        "Please read https://github.com/google/comprehensive-rust/blob/main/TRANSLATIONS.md#creating-and-updating-translations."
+                    )
+                    return 1
+
+                line_number += 1
+                line = f.readline()
+
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

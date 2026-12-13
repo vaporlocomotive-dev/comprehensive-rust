@@ -330,20 +330,38 @@ fn create_slide_list(html_directory: PathBuf) -> Result<()> {
 
     // Write the file list into a .ts file that can be read by the JS based webtest
     let output_path = tests_dir.join("src").join("slides").join("slides.list.ts");
-    let mut output_content = "export const slides = [\n".to_string();
-    for slide in slides {
-        output_content.push_str("  \"");
-        for unit in slide.to_string_lossy().encode_utf16() {
-            output_content.push_str(&format!("\\u{unit:04x}"));
-        }
-        output_content.push_str("\",\n");
-    }
-    output_content.push_str("];\n");
+    let output_content = format_slide_list(&slides);
 
     fs::write(&output_path, output_content)
         .with_context(|| format!("Failed to write to {}", output_path.display()))?;
 
     Ok(())
+}
+
+fn escape_ts_string(value: &str) -> String {
+    let mut escaped = String::with_capacity(value.len() + 2);
+    escaped.push('"');
+    for unit in value.encode_utf16() {
+        match unit {
+            0x0022 => escaped.push_str("\\\""),
+            0x005c => escaped.push_str("\\\\"),
+            0x0020..=0x007e => escaped.push(char::from(unit as u8)),
+            _ => escaped.push_str(&format!("\\u{unit:04x}")),
+        }
+    }
+    escaped.push('"');
+    escaped
+}
+
+fn format_slide_list(slides: &[PathBuf]) -> String {
+    let mut output_content = "export const slides = [\n".to_string();
+    for slide in slides {
+        output_content.push_str("  ");
+        output_content.push_str(&escape_ts_string(&slide.to_string_lossy()));
+        output_content.push_str(",\n");
+    }
+    output_content.push_str("];\n");
+    output_content
 }
 
 fn run_rust_tests() -> Result<()> {
@@ -416,4 +434,42 @@ fn get_bazel_output_path(target: &str) -> Result<PathBuf> {
     let relative_path = stdout.trim();
     let workspace_dir = Path::new(env!("CARGO_WORKSPACE_DIR"));
     Ok(workspace_dir.join(relative_path))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn formats_readable_paths_in_slide_list() {
+        let slides = vec![
+            PathBuf::from("welcome.html"),
+            PathBuf::from("android/testing.html"),
+        ];
+        assert_eq!(
+            format_slide_list(&slides),
+            "export const slides = [\n  \"welcome.html\",\n  \"android/testing.html\",\n];\n"
+        );
+    }
+
+    #[test]
+    fn escapes_quotes_backslashes_and_injection_payloads() {
+        let slides = vec![
+            PathBuf::from("evil\"; process.exit(1); //.html"),
+            PathBuf::from("dir\\slide.html"),
+        ];
+        assert_eq!(
+            format_slide_list(&slides),
+            "export const slides = [\n  \"evil\\\"; process.exit(1); //.html\",\n  \"dir\\\\slide.html\",\n];\n"
+        );
+    }
+
+    #[test]
+    fn escapes_line_terminators_control_chars_and_unicode_units() {
+        let slides = vec![PathBuf::from("a\nb\rc\0d\u{2028}e\u{2029}f🦀.html")];
+        assert_eq!(
+            format_slide_list(&slides),
+            "export const slides = [\n  \"a\\u000ab\\u000dc\\u0000d\\u2028e\\u2029f\\ud83e\\udd80.html\",\n];\n"
+        );
+    }
 }
