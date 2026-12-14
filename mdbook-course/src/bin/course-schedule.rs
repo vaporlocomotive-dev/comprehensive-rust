@@ -15,8 +15,9 @@
 
 use clap::Command;
 use mdbook_course::course::Courses;
-use mdbook_course::markdown::duration;
+use mdbook_course::markdown::{duration, sanitize_inline_text};
 use mdbook_driver::MDBook;
+use std::fmt::Write as _;
 
 fn main() {
     pretty_env_logger::init();
@@ -53,42 +54,105 @@ fn timediff(actual: u64, target: u64, slop: u64) -> String {
     }
 }
 
-fn session_summary(courses: &Courses) {
+fn format_session_summary(courses: &Courses) -> String {
+    let mut out = String::new();
     for course in courses {
         if course.target_minutes() == 0 {
-            return;
+            return out;
         }
+        let course_name = sanitize_inline_text(&course.name);
         for session in course {
-            println!("### {} // {}", course.name, session.name);
-            println!(
+            let session_name = sanitize_inline_text(&session.name);
+            let _ = writeln!(out, "### {} // {}", course_name, session_name);
+            let _ = writeln!(
+                out,
                 "_{}_",
                 timediff(session.minutes(), session.target_minutes(), 15)
             );
-            println!();
+            out.push('\n');
             for segment in session {
-                println!("* {} - _{}_", segment.name, duration(segment.minutes()));
+                let _ = writeln!(
+                    out,
+                    "* {} - _{}_",
+                    sanitize_inline_text(&segment.name),
+                    duration(segment.minutes())
+                );
             }
-            println!();
+            out.push('\n');
         }
     }
+    out
 }
 
-fn pr_summary(courses: &Courses) {
-    println!("## Course Schedule");
-    println!("With this pull request applied, the course schedule is as follows:");
+fn session_summary(courses: &Courses) {
+    print!("{}", format_session_summary(courses));
+}
+
+fn format_pr_summary(courses: &Courses) -> String {
+    let mut out = String::new();
+    out.push_str("## Course Schedule\n");
+    out.push_str(
+        "With this pull request applied, the course schedule is as follows:\n",
+    );
     for course in courses {
         if course.target_minutes() == 0 {
-            return;
+            return out;
         }
-        println!("### {}", course.name);
-        println!("_{}_", timediff(course.minutes(), course.target_minutes(), 15));
+        let _ = writeln!(out, "### {}", sanitize_inline_text(&course.name));
+        let _ = writeln!(
+            out,
+            "_{}_",
+            timediff(course.minutes(), course.target_minutes(), 15)
+        );
 
         for session in course {
-            println!(
+            let _ = writeln!(
+                out,
                 "* {} - _{}_",
-                session.name,
+                sanitize_inline_text(&session.name),
                 timediff(session.minutes(), session.target_minutes(), 5)
             );
         }
+    }
+    out
+}
+
+fn pr_summary(courses: &Courses) {
+    print!("{}", format_pr_summary(courses));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mdbook_course::course::{Course, Segment, Session, Slide};
+
+    #[test]
+    fn summaries_sanitize_control_characters_and_newlines() {
+        let mut session = Session::default();
+        session.name = "Morning\r\n\x1b[31m".into();
+        session.segments = vec![Segment {
+            name: "Intro\n* Injected\0".into(),
+            slides: vec![Slide {
+                name: "S1".into(),
+                minutes: 10,
+                source_paths: vec![],
+            }],
+        }];
+        let courses = Courses {
+            courses: vec![Course {
+                name: "Rust\n## Fake".into(),
+                sessions: vec![session],
+            }],
+        };
+
+        let session_out = format_session_summary(&courses);
+        assert!(session_out.contains("### Rust ## Fake // Morning [31m\n"));
+        assert!(session_out.contains("* Intro * Injected - _10 minutes_\n"));
+        assert!(!session_out.contains('\x1b'));
+        assert!(!session_out.contains('\0'));
+
+        let pr_out = format_pr_summary(&courses);
+        assert!(pr_out.contains("### Rust ## Fake\n"));
+        assert!(pr_out.contains("* Morning [31m - _10 minutes_\n"));
     }
 }

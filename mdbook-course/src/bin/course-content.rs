@@ -15,6 +15,7 @@
 
 use anyhow::{Context, ensure};
 use mdbook_course::course::Courses;
+use mdbook_course::markdown::sanitize_inline_text;
 use mdbook_driver::MDBook;
 use std::fs::{self, File};
 use std::io::Read;
@@ -94,6 +95,10 @@ fn read_source_file(
     })
 }
 
+fn format_heading(kind: &str, name: &str) -> String {
+    format!("# {kind}: {}", sanitize_inline_text(name))
+}
+
 fn main() {
     pretty_env_logger::init();
     let root_dir = ".";
@@ -106,13 +111,13 @@ fn main() {
     let src_dir =
         src_path.canonicalize().expect("Unable to canonicalize src directory");
     for course in &courses {
-        println!("# COURSE: {}", course.name);
+        println!("{}", format_heading("COURSE", &course.name));
         for session in course {
-            println!("# SESSION: {}", session.name);
+            println!("{}", format_heading("SESSION", &session.name));
             for segment in session {
-                println!("# SEGMENT: {}", segment.name);
+                println!("{}", format_heading("SEGMENT", &segment.name));
                 for slide in segment {
-                    println!("# SLIDE: {}", slide.name);
+                    println!("{}", format_heading("SLIDE", &slide.name));
                     for path in &slide.source_paths {
                         let content =
                             read_source_file(&src_dir, path, MAX_SLIDE_FILE_BYTES)
@@ -192,5 +197,13 @@ mod tests {
         );
 
         fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn heading_formatter_sanitizes_control_chars_and_newlines() {
+        assert_eq!(
+            format_heading("SLIDE", "Title\r\n# Injected\x1b[31m\0"),
+            "# SLIDE: Title # Injected[31m"
+        );
     }
 }

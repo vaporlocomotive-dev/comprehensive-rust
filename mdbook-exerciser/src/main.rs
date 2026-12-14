@@ -20,8 +20,10 @@ use mdbook_renderer::RenderContext;
 use mdbook_renderer::book::{Book, BookItem};
 use serde::{Deserialize, Serialize};
 use std::fs::{self, create_dir_all, remove_dir_all};
-use std::io::stdin;
+use std::io::{Read, stdin};
 use std::path::{Component, Path, PathBuf};
+
+const MAX_STDIN_JSON_BYTES: u64 = 64 * 1024 * 1024;
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "kebab-case")]
@@ -78,10 +80,26 @@ fn resolve_output_directory(
     Ok(current)
 }
 
+fn parse_render_context_bounded(
+    reader: impl Read,
+    max_bytes: u64,
+) -> anyhow::Result<RenderContext> {
+    let mut buf = Vec::new();
+    reader
+        .take(max_bytes.saturating_add(1))
+        .read_to_end(&mut buf)
+        .context("Reading stdin")?;
+    ensure!(
+        (buf.len() as u64) <= max_bytes,
+        "Renderer stdin JSON exceeds maximum size of {max_bytes} bytes"
+    );
+    RenderContext::from_json(buf.as_slice()).context("Parsing stdin")
+}
+
 fn main() -> anyhow::Result<()> {
     pretty_env_logger::init();
 
-    let context = RenderContext::from_json(&mut stdin()).context("Parsing stdin")?;
+    let context = parse_render_context_bounded(stdin(), MAX_STDIN_JSON_BYTES)?;
 
     let config: Config = context
         .config
@@ -205,5 +223,21 @@ mod tests {
         assert!(resolve_output_directory(&work, "linked/child").is_err());
 
         fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn rejects_oversized_render_context_json() {
+        let oversized = vec![b' '; 129];
+        let err =
+            parse_render_context_bounded(oversized.as_slice(), 128).unwrap_err();
+        assert!(format!("{err:#}").contains("exceeds maximum size"));
+    }
+
+    #[test]
+    fn parses_bounded_render_context_json() {
+        let valid = r#"{"version":"0.5.3","root":".","book":{"items":[]},"config":{"book":{}},"destination":"book"}"#;
+        let ctx = parse_render_context_bounded(valid.as_bytes(), valid.len() as u64)
+            .unwrap();
+        assert!(ctx.book.items.is_empty());
     }
 }

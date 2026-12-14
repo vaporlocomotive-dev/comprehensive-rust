@@ -145,6 +145,16 @@ pub fn validate_frontmatter_yaml(raw: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
+fn validate_frontmatter_field(name: &str, value: &str) -> anyhow::Result<()> {
+    ensure!(
+        !value
+            .chars()
+            .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}')),
+        "frontmatter field '{name}' must not contain control characters"
+    );
+    Ok(())
+}
+
 /// Split a chapter's contents into frontmatter and the remaining contents.
 pub fn split_frontmatter(
     chapter: &Chapter,
@@ -157,6 +167,16 @@ pub fn split_frontmatter(
             .with_context(|| {
                 format!("error parsing frontmatter in {:?}", chapter.source_path)
             })?;
+        if let Some(course) = &frontmatter.course {
+            validate_frontmatter_field("course", course).with_context(|| {
+                format!("invalid frontmatter in {:?}", chapter.source_path)
+            })?;
+        }
+        if let Some(session) = &frontmatter.session {
+            validate_frontmatter_field("session", session).with_context(|| {
+                format!("invalid frontmatter in {:?}", chapter.source_path)
+            })?;
+        }
 
         Ok((frontmatter, content))
     } else {
@@ -222,5 +242,21 @@ mod tests {
     fn rejects_unknown_frontmatter_fields() {
         let unknown = "---\nminutes: 5\nextra_field: 1\n---\n# Slide\n";
         assert!(split_frontmatter(&chapter_with(unknown)).is_err());
+    }
+
+    #[test]
+    fn rejects_control_characters_in_parsed_frontmatter_strings() {
+        for bad in [
+            "---\ncourse: \"Rust\\n<script>alert(1)</script>\"\n---\n# Slide\n",
+            "---\nsession: \"Day 1\\r\\nInjected\"\n---\n# Slide\n",
+            "---\ncourse: \"Rust\\u0000\"\n---\n# Slide\n",
+            "---\nsession: \"Day 1\\x1b[31m\"\n---\n# Slide\n",
+            "---\ncourse: \"Rust\\u2028Line\"\n---\n# Slide\n",
+        ] {
+            assert!(
+                split_frontmatter(&chapter_with(bad)).is_err(),
+                "expected {bad:?} to be rejected"
+            );
+        }
     }
 }

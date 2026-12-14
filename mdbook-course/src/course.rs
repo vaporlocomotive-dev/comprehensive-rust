@@ -37,7 +37,7 @@
 //! top-level item are treated as further slides in the same segment.
 
 use crate::frontmatter::{Frontmatter, split_frontmatter};
-use crate::markdown::{Table, duration};
+use crate::markdown::{Table, duration, sanitize_inline_text};
 use mdbook_preprocessor::book::{Book, BookItem, Chapter};
 use std::fmt::Write;
 use std::path::PathBuf;
@@ -252,7 +252,7 @@ impl Course {
             writeln!(
                 &mut outline,
                 " * {} ({}, including breaks)\n",
-                session.name,
+                sanitize_inline_text(&session.name),
                 duration(session.minutes())
             )
             .unwrap();
@@ -458,5 +458,38 @@ impl Slide {
     /// Return the total duration of this slide.
     pub fn minutes(&self) -> u64 {
         self.minutes
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn schedule_sanitizes_session_and_segment_names() {
+        let course = Course {
+            name: "Fundamentals".into(),
+            sessions: vec![Session {
+                name: "Day 1\n## Injected\x1b[31m".into(),
+                segments: vec![Segment {
+                    name: "Intro | Break\nRow".into(),
+                    slides: vec![Slide {
+                        name: "Slide 1".into(),
+                        minutes: 10,
+                        source_paths: vec![],
+                    }],
+                }],
+                target_minutes: 10,
+            }],
+        };
+
+        let rendered = course.schedule();
+        assert!(
+            rendered.contains(
+                " * Day 1 ## Injected[31m (10 minutes, including breaks)\n"
+            )
+        );
+        assert!(rendered.contains("| Intro \\| Break Row | 10 minutes |\n"));
+        assert!(!rendered.contains('\x1b'));
     }
 }

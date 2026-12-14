@@ -225,11 +225,35 @@
                           // The page path (mdbook only gives us
                           // access to the path to the Markdown file).
                           let path = langScriptData.path.replace(/\.md$/, ".html");
+                          function resolveSafeSameOriginUrl(rawUrl) {
+                              try {
+                                  let targetUrl = new URL(rawUrl, window.location.href);
+                                  let allowedProtocol =
+                                      targetUrl.protocol === "http:" ||
+                                      targetUrl.protocol === "https:" ||
+                                      (targetUrl.protocol === "file:" &&
+                                          window.location.protocol === "file:");
+                                  if (
+                                      allowedProtocol &&
+                                      targetUrl.origin === window.location.origin
+                                  ) {
+                                      return targetUrl;
+                                  }
+                              } catch {
+                                  // Ignore invalid navigation targets.
+                              }
+                              return null;
+                          }
                           for (let lang of langList.querySelectorAll("a")) {
-                              if (lang.id == "en") {
-                                  lang.href = `${full_path_to_root}${path}`;
-                              } else {
-                                  lang.href = `${full_path_to_root}${lang.id}/${path}`;
+                              if (!/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(lang.id)) {
+                                  continue;
+                              }
+                              let candidate = lang.id == "en"
+                                  ? `${full_path_to_root}${path}`
+                                  : `${full_path_to_root}${lang.id}/${path}`;
+                              let targetUrl = resolveSafeSameOriginUrl(candidate);
+                              if (targetUrl) {
+                                  lang.href = targetUrl.href;
                               }
                           }
 
@@ -239,22 +263,10 @@
                               event.preventDefault();
 
                               let link = this.querySelector("a");
-                              if (link && window.location.href !== link.href) {
-                                try {
-                                  let targetUrl = new URL(link.href, window.location.href);
-                                  let allowedProtocol =
-                                    targetUrl.protocol === "http:" ||
-                                    targetUrl.protocol === "https:" ||
-                                    (targetUrl.protocol === "file:" &&
-                                      window.location.protocol === "file:");
-                                  if (
-                                    allowedProtocol &&
-                                    targetUrl.origin === window.location.origin
-                                  ) {
-                                    window.location.href = targetUrl.href;
-                                  }
-                                } catch {
-                                  // Ignore invalid navigation targets.
+                              if (link && link.href && window.location.href !== link.href) {
+                                let targetUrl = resolveSafeSameOriginUrl(link.href);
+                                if (targetUrl) {
+                                  window.location.href = targetUrl.href;
                                 }
                               }
                             });
