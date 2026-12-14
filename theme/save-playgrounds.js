@@ -6,12 +6,16 @@
     } catch {
       return;
     }
-    if (Array.isArray(codes)) {
+    if (Array.isArray(codes) && window.ace) {
       let i = 0;
       Array.from(document.querySelectorAll(".playground")).forEach(
         function (pre_block) {
           let code_block = pre_block.querySelector("code");
-          if (code_block && typeof codes[i] === "string") {
+          if (
+            code_block &&
+            Object.prototype.hasOwnProperty.call(codes, i) &&
+            typeof codes[i] === "string"
+          ) {
             let editor = window.ace.edit(code_block);
             editor.setValue(codes[i]);
             editor.clearSelection();
@@ -22,6 +26,9 @@
     }
   }
   function getCodeFromPlayground() {
+    if (!window.ace) {
+      return;
+    }
     let codes = [];
     Array.from(document.querySelectorAll(".playground")).forEach(
       function (pre_block) {

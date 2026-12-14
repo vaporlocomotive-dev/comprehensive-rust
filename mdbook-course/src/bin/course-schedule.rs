@@ -40,13 +40,13 @@ fn main() {
 }
 
 fn timediff(actual: u64, target: u64, slop: u64) -> String {
-    if actual > target + slop {
+    if actual > target.saturating_add(slop) {
         format!(
             "{} (\u{23f0} *{} too long*)",
             duration(actual),
             duration(actual - target),
         )
-    } else if actual + slop < target {
+    } else if actual.saturating_add(slop) < target {
         format!("{}: ({} short)", duration(actual), duration(target - actual),)
     } else {
         duration(actual).to_string()

@@ -19,8 +19,11 @@
       // https://developers.google.com/search/docs/crawling-indexing/consolidate-duplicate-urls
       // https://developers.google.com/search/docs/crawling-indexing/javascript/javascript-seo-basics
       const base = "https://google.github.io/comprehensive-rust";
-      const language = document.currentScript.dataset.language;
-      const path = document.currentScript.dataset.path;
+      const language = document.currentScript.dataset.language || "";
+      const path = document.currentScript.dataset.path || "";
+      if (!/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(language) || !path.endsWith(".md")) {
+          return;
+      }
       let canonical_href = language === "en"
           ? `${base}/${path}`
           : `${base}/${language}/${path}`;
@@ -31,9 +34,22 @@
           canonical_href = canonical_href.slice(0, -"index.html".length);
       }
 
+      let canonicalUrl;
+      try {
+          canonicalUrl = new URL(canonical_href);
+      } catch {
+          return;
+      }
+      if (
+          canonicalUrl.origin !== "https://google.github.io" ||
+          !canonicalUrl.pathname.startsWith("/comprehensive-rust/")
+      ) {
+          return;
+      }
+
       let link = document.createElement("link");
       link.rel = "canonical";
-      link.href = canonical_href;
+      link.href = canonicalUrl.href;
       document.head.appendChild(link);
   })()
 </script>

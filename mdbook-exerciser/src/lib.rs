@@ -50,6 +50,8 @@ pub fn process(output_directory: &Path, input_contents: &str) -> anyhow::Result<
                     anyhow::ensure!(
                         !filename.is_empty()
                             && !filename.contains('\0')
+                            && !filename.ends_with('/')
+                            && !filename.ends_with('\\')
                             && Path::new(filename)
                                 .components()
                                 .all(|c| matches!(c, Component::Normal(_))),
@@ -111,7 +113,7 @@ mod tests {
     fn rejects_paths_outside_output_directory() {
         let root = std::env::temp_dir()
             .join(format!("mdbook-exerciser-{}", std::process::id()));
-        for filename in ["../outside", "/tmp/outside"] {
+        for filename in ["../outside", "/tmp/outside", "dir/", "dir\\"] {
             let input = format!("<!-- File {filename} -->\n\n```text\nhello\n```\n");
             assert!(process(&root, &input).is_err());
         }

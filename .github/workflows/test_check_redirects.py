@@ -14,6 +14,7 @@
 # limitations under the License.
 """Unit and regression tests for check-redirects.py."""
 
+import os
 import pathlib
 import subprocess
 import sys
@@ -103,6 +104,36 @@ class CheckRedirectsTests(unittest.TestCase):
             self.assertEqual(res.returncode, 1)
             self.assertIn("invalid commit ref", res.stdout)
             self.assertFalse((root / "pwned").exists())
+
+    def test_rejects_javascript_scheme_and_symlinked_targets_and_book_toml(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp) / "repo"
+            outside = pathlib.Path(tmp) / "secret.md"
+            outside.write_text("# secret\n")
+            (root / "src").mkdir(parents=True)
+            (root / "src" / "page.md").write_text("# Page\n")
+            os.symlink(root / "src" / "page.md", root / "src" / "link.md")
+            (root / "book.toml").write_text(
+                "[output.html.redirect]\n"
+                '"a.html" = "javascript:alert(1)"\n'
+                '"b.html" = "link.html"\n'
+            )
+            self.init_repo(root)
+            self.run_git(root, "add", ".")
+            self.run_git(root, "commit", "-m", "initial")
+
+            res = self.run_script(root, "HEAD")
+            self.assertEqual(res.returncode, 1)
+            self.assertIn('"a.html"', res.stdout)
+            self.assertIn('"b.html"', res.stdout)
+            self.assertIn("redirect escapes src/", res.stdout)
+
+            # Symlinked book.toml must be rejected.
+            (root / "book.toml").unlink()
+            os.symlink(outside, root / "book.toml")
+            res_link = self.run_script(root, "HEAD")
+            self.assertEqual(res_link.returncode, 1)
+            self.assertIn("symlinked book.toml", res_link.stdout)
 
 
 if __name__ == "__main__":

@@ -22,10 +22,14 @@
 
 use anyhow::{Context, Result, anyhow, ensure};
 use clap::{Parser, Subcommand};
+use std::fs::File;
+use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 use std::{env, fs};
 use walkdir::WalkDir;
+
+const MAX_HTML_SLIDE_BYTES: u64 = 8 * 1024 * 1024;
 
 fn main() -> Result<()> {
     execute_task()
@@ -151,7 +155,7 @@ fn install_tools() -> Result<()> {
     ];
 
     let mut cmd = Command::new("bazel");
-    cmd.arg("build");
+    cmd.arg("build").arg("--");
     for (target, _) in &bazel_tools {
         cmd.arg(target);
     }
@@ -160,13 +164,10 @@ fn install_tools() -> Result<()> {
 
     // Copy compiled tools to ~/.cargo/bin, the same way `cargo
     // install` would.
-    let cargo_home = match env::var("CARGO_HOME") {
-        Ok(cargo_home) => PathBuf::from(cargo_home),
-        Err(_) => {
-            std::env::home_dir().ok_or(anyhow!("No home directory"))?.join(".cargo")
-        }
-    };
-    let bin_dir = cargo_home.join("bin");
+    let bin_dir = resolve_cargo_bin_dir(
+        env::var("CARGO_HOME").ok().as_deref(),
+        std::env::home_dir(),
+    )?;
 
     for (target, name) in bazel_tools {
         let src = get_bazel_output_path(target)?;
@@ -183,7 +184,7 @@ fn install_tools() -> Result<()> {
 fn uninstall_mdbook_linkcheck() -> Result<()> {
     println!("Uninstalling old mdbook-linkcheck if installed...");
     let output = Command::new(env!("CARGO"))
-        .args(["uninstall", "mdbook-linkcheck"])
+        .args(["uninstall", "--", "mdbook-linkcheck"])
         .output()
         .context("Failed to execute `cargo uninstall mdbook-linkcheck`")?;
 
@@ -236,6 +237,9 @@ fn create_slide_list(html_directory: PathBuf) -> Result<()> {
             html_directory.display()
         ));
     }
+    let html_root = html_directory.canonicalize().with_context(|| {
+        format!("Failed to canonicalize {}", html_directory.display())
+    })?;
 
     // These special slides are not checked against the style guide
     let exclude_paths = [
@@ -261,7 +265,8 @@ fn create_slide_list(html_directory: PathBuf) -> Result<()> {
         let base_ref =
             resolve_base_ref(env::var("GITHUB_BASE_REF").ok().as_deref())?;
         let mut cmd = Command::new("git");
-        cmd.arg("diff")
+        cmd.current_dir(workspace_dir)
+            .arg("diff")
             .arg("--name-only")
             .arg("-z")
             .arg(format!("{}...", base_ref))
@@ -296,13 +301,16 @@ fn create_slide_list(html_directory: PathBuf) -> Result<()> {
             .collect()
     } else {
         println!("Local environment, checking all slides.");
-        WalkDir::new(&html_directory)
+        WalkDir::new(&html_root)
             .into_iter()
             .filter_map(|e| e.ok())
-            // only files with .html extension
-            .filter(|e| e.path().extension().is_some_and(|ext| ext == "html"))
+            // only regular files with .html extension (skip symlinks)
+            .filter(|e| {
+                e.file_type().is_file()
+                    && e.path().extension().is_some_and(|ext| ext == "html")
+            })
             // relative path inside the html directory
-            .map(|e| e.path().strip_prefix(&html_directory).unwrap().to_path_buf())
+            .map(|e| e.path().strip_prefix(&html_root).unwrap().to_path_buf())
             .collect()
     };
     // Filter the candidate slides
@@ -313,15 +321,12 @@ fn create_slide_list(html_directory: PathBuf) -> Result<()> {
             continue;
         }
 
-        // Test if the html files actually exist
-        let full_path = html_directory.join(&slide);
-        if !full_path.exists() {
-            continue;
-        }
-
         // Optimization: check if these are redirection html files and skip these
-        let content = fs::read_to_string(&full_path)
-            .with_context(|| format!("Failed to read slide: {}", slide.display()))?;
+        let Some(content) =
+            read_html_slide_bounded(&html_root, &slide, MAX_HTML_SLIDE_BYTES)?
+        else {
+            continue;
+        };
         if content.contains("Redirecting to...") {
             continue;
         }
@@ -387,11 +392,107 @@ fn resolve_base_ref(raw: Option<&str>) -> Result<String> {
     };
     ensure!(
         !base_ref.starts_with('-')
+            && !base_ref.starts_with('/')
+            && !base_ref.starts_with('.')
+            && !base_ref.ends_with('/')
+            && !base_ref.ends_with('.')
             && !base_ref.contains("..")
-            && !base_ref.chars().any(|c| c.is_control() || c.is_whitespace()),
+            && !base_ref.contains("//")
+            && !base_ref.contains("@{")
+            && !base_ref.chars().any(|c| {
+                c.is_control()
+                    || c.is_whitespace()
+                    || matches!(c, ':' | '^' | '~' | '?' | '*' | '[' | '\\')
+            }),
         "Invalid GITHUB_BASE_REF: {base_ref:?}"
     );
     Ok(base_ref.to_string())
+}
+
+fn resolve_cargo_bin_dir(
+    cargo_home: Option<&str>,
+    home_dir: Option<PathBuf>,
+) -> Result<PathBuf> {
+    let cargo_home = match cargo_home {
+        Some(raw) => {
+            ensure!(
+                !raw.is_empty() && !raw.chars().any(|c| c.is_control()),
+                "Invalid CARGO_HOME: {raw:?}"
+            );
+            PathBuf::from(raw)
+        }
+        None => home_dir.ok_or(anyhow!("No home directory"))?.join(".cargo"),
+    };
+    Ok(cargo_home.join("bin"))
+}
+
+fn read_html_slide_bounded(
+    html_root: &Path,
+    slide: &Path,
+    max_bytes: u64,
+) -> Result<Option<String>> {
+    ensure!(
+        !slide.as_os_str().is_empty()
+            && slide.components().all(|c| matches!(c, Component::Normal(_))),
+        "Invalid slide path: {:?}",
+        slide
+    );
+    let mut current = html_root.to_path_buf();
+    for component in slide.components() {
+        current.push(component.as_os_str());
+        match fs::symlink_metadata(&current) {
+            Ok(meta) => {
+                ensure!(
+                    !meta.file_type().is_symlink(),
+                    "Slide path traverses a symlink: {:?}",
+                    slide
+                );
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(None);
+            }
+            Err(err) => {
+                return Err(err).with_context(|| {
+                    format!("Failed to inspect slide: {}", slide.display())
+                });
+            }
+        }
+    }
+    let meta = fs::symlink_metadata(&current)
+        .with_context(|| format!("Failed to stat slide: {}", slide.display()))?;
+    if !meta.file_type().is_file() {
+        return Ok(None);
+    }
+    let resolved = current
+        .canonicalize()
+        .with_context(|| format!("Failed to resolve slide: {}", slide.display()))?;
+    ensure!(
+        resolved.starts_with(html_root),
+        "Slide path escapes HTML root: {:?}",
+        slide
+    );
+    ensure!(
+        meta.len() <= max_bytes,
+        "Slide file {} exceeds maximum size of {} bytes",
+        slide.display(),
+        max_bytes
+    );
+    let file = File::open(&resolved)
+        .with_context(|| format!("Failed to open slide: {}", slide.display()))?;
+    let mut buf = Vec::new();
+    file.take(max_bytes.saturating_add(1))
+        .read_to_end(&mut buf)
+        .with_context(|| format!("Failed to read slide: {}", slide.display()))?;
+    ensure!(
+        (buf.len() as u64) <= max_bytes,
+        "Slide file {} exceeds maximum size of {} bytes",
+        slide.display(),
+        max_bytes
+    );
+    let content = String::from_utf8(buf).with_context(|| {
+        format!("Slide file {} is not valid UTF-8", slide.display())
+    })?;
+    Ok(Some(content))
 }
 
 fn validate_language(language: &str) -> Result<()> {
@@ -448,6 +549,14 @@ fn get_output_dir(
     // the 'book/' directory (or the 'book/xx' directory if a language was
     // specified).
     if let Some(d) = output_arg {
+        let raw = d.to_string_lossy();
+        ensure!(
+            !d.as_os_str().is_empty()
+                && !raw.starts_with('-')
+                && !raw.chars().any(|c| c.is_control()),
+            "Invalid output directory: {:?}",
+            d
+        );
         Ok(d)
     } else if let Some(lang) = language {
         validate_language(&lang)?;
@@ -457,10 +566,32 @@ fn get_output_dir(
     }
 }
 
+fn resolve_bazel_output_path(
+    workspace_dir: &Path,
+    raw_output: &str,
+) -> Result<PathBuf> {
+    let relative_path = raw_output.trim();
+    ensure!(
+        !relative_path.is_empty()
+            && !relative_path.contains('\n')
+            && !relative_path.contains('\r')
+            && !relative_path.contains('\0'),
+        "Unexpected bazel cquery output: {relative_path:?}"
+    );
+    let rel = Path::new(relative_path);
+    ensure!(
+        rel.components().all(|c| matches!(c, Component::Normal(_))),
+        "Bazel output path must stay relative to workspace: {relative_path:?}"
+    );
+    Ok(workspace_dir.join(rel))
+}
+
 /// Queries Bazel to find the output file path for a given target.
 fn get_bazel_output_path(target: &str) -> Result<PathBuf> {
+    let workspace_dir = Path::new(env!("CARGO_WORKSPACE_DIR"));
     let output = Command::new("bazel")
-        .args(["cquery", "--output=files", target])
+        .current_dir(workspace_dir)
+        .args(["cquery", "--output=files", "--", target])
         .output()
         .with_context(|| format!("Failed to run bazel cquery for {target}"))?;
     if !output.status.success() {
@@ -470,9 +601,7 @@ fn get_bazel_output_path(target: &str) -> Result<PathBuf> {
         ));
     }
     let stdout = String::from_utf8(output.stdout)?;
-    let relative_path = stdout.trim();
-    let workspace_dir = Path::new(env!("CARGO_WORKSPACE_DIR"));
-    Ok(workspace_dir.join(relative_path))
+    resolve_bazel_output_path(workspace_dir, &stdout)
 }
 
 #[cfg(test)]
@@ -517,8 +646,22 @@ mod tests {
         assert_eq!(resolve_base_ref(None).unwrap(), "main");
         assert_eq!(resolve_base_ref(Some("")).unwrap(), "main");
         assert_eq!(resolve_base_ref(Some("release/1.0")).unwrap(), "release/1.0");
-        for bad in ["--output=evil", "-n", "main..HEAD", "a b", "main\n"] {
-            assert!(resolve_base_ref(Some(bad)).is_err());
+        for bad in [
+            "--output=evil",
+            "-n",
+            "main..HEAD",
+            "a b",
+            "main\n",
+            "main@{0}",
+            "HEAD:src",
+            "main~1",
+            "/main",
+            ".hidden",
+        ] {
+            assert!(
+                resolve_base_ref(Some(bad)).is_err(),
+                "expected {bad:?} to be rejected"
+            );
         }
     }
 
@@ -529,8 +672,91 @@ mod tests {
             get_output_dir(Some("pt-BR".into()), None).unwrap(),
             PathBuf::from("book/pt-BR")
         );
+        assert_eq!(
+            get_output_dir(None, Some(PathBuf::from("custom/out"))).unwrap(),
+            PathBuf::from("custom/out")
+        );
         for bad in ["../escape", "/tmp/evil", "-flag", "en/sub", ""] {
             assert!(get_output_dir(Some(bad.into()), None).is_err());
         }
+        for bad in ["", "-d", "--flag", "bad\npath"] {
+            assert!(
+                get_output_dir(None, Some(PathBuf::from(bad))).is_err(),
+                "expected output_arg {bad:?} to be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn validates_bazel_output_paths() {
+        let ws = Path::new("/workspace");
+        assert_eq!(
+            resolve_bazel_output_path(ws, "bazel-bin/mdbook-course/mdbook-course\n")
+                .unwrap(),
+            PathBuf::from("/workspace/bazel-bin/mdbook-course/mdbook-course")
+        );
+        for bad in
+            ["", "/etc/passwd", "../outside", "bazel-bin/a\nbazel-bin/b", "a\0b"]
+        {
+            assert!(
+                resolve_bazel_output_path(ws, bad).is_err(),
+                "expected {bad:?} to be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn validates_cargo_home_resolution() {
+        assert_eq!(
+            resolve_cargo_bin_dir(None, Some(PathBuf::from("/home/dev"))).unwrap(),
+            PathBuf::from("/home/dev/.cargo/bin")
+        );
+        assert_eq!(
+            resolve_cargo_bin_dir(Some("/custom/cargo"), None).unwrap(),
+            PathBuf::from("/custom/cargo/bin")
+        );
+        assert!(resolve_cargo_bin_dir(Some(""), None).is_err());
+        assert!(resolve_cargo_bin_dir(Some("bad\ncargo"), None).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rejects_symlinked_and_oversized_html_slides() {
+        use std::os::unix::fs::symlink;
+        let base = std::env::temp_dir()
+            .join(format!("xtask-slides-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let html = base.join("html");
+        fs::create_dir_all(&html).unwrap();
+        fs::write(html.join("ok.html"), "<html>ok</html>").unwrap();
+        fs::write(html.join("big.html"), "x".repeat(128)).unwrap();
+        fs::write(base.join("secret.html"), "secret").unwrap();
+        symlink(base.join("secret.html"), html.join("link.html")).unwrap();
+        let html_canon = html.canonicalize().unwrap();
+
+        assert_eq!(
+            read_html_slide_bounded(&html_canon, Path::new("ok.html"), 64)
+                .unwrap()
+                .as_deref(),
+            Some("<html>ok</html>")
+        );
+        assert!(
+            read_html_slide_bounded(&html_canon, Path::new("missing.html"), 64)
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            read_html_slide_bounded(&html_canon, Path::new("big.html"), 64).is_err()
+        );
+        assert!(
+            read_html_slide_bounded(&html_canon, Path::new("link.html"), 64)
+                .is_err()
+        );
+        assert!(
+            read_html_slide_bounded(&html_canon, Path::new("../secret.html"), 64)
+                .is_err()
+        );
+
+        fs::remove_dir_all(&base).unwrap();
     }
 }

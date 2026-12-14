@@ -40,17 +40,65 @@ function mdbook_something_else_has_focus(e) {
     return /^(?:input|select|textarea)$/i.test(target.nodeName);
 }
 
+function isSafeSameOriginUrl(rawUrl) {
+    try {
+        const url = new URL(rawUrl, window.location.href);
+        const allowedProtocol =
+            url.protocol === 'http:' ||
+            url.protocol === 'https:' ||
+            (url.protocol === 'file:' && window.location.protocol === 'file:');
+        return allowedProtocol && url.origin === window.location.origin;
+    } catch {
+        return false;
+    }
+}
+
 (function codeSnippets() {
+    const PLAYGROUND_ORIGIN = 'https://play.rust-lang.org';
+
+    function build_playground_url(pathname) {
+        const url = new URL(pathname, PLAYGROUND_ORIGIN);
+        if (url.origin !== PLAYGROUND_ORIGIN || url.protocol !== 'https:') {
+            throw new Error('Invalid playground endpoint');
+        }
+        return url.href;
+    }
+
     function fetch_with_timeout(url, options, timeout = 6000) {
+        const controller = typeof AbortController === 'function' ? new AbortController() : null;
+        const fetchOptions = Object.assign(
+            {
+                credentials: 'omit',
+                referrerPolicy: 'no-referrer',
+            },
+            options,
+            controller ? { signal: controller.signal } : {},
+        );
+        let timerId;
+        const timeoutPromise = new Promise((_, reject) => {
+            timerId = setTimeout(() => {
+                if (controller) {
+                    controller.abort();
+                }
+                reject(new Error('timeout'));
+            }, timeout);
+        });
         return Promise.race([
-            fetch(url, options),
-            new Promise((_, reject) => setTimeout(() => reject(new Error('timeout')), timeout)),
-        ]);
+            fetch(url, fetchOptions).then(response => {
+                if (!response.ok) {
+                    throw new Error('HTTP ' + response.status);
+                }
+                return response;
+            }),
+            timeoutPromise,
+        ]).finally(() => {
+            clearTimeout(timerId);
+        });
     }
 
     const playgrounds = Array.from(document.querySelectorAll('.playground'));
     if (playgrounds.length > 0) {
-        fetch_with_timeout('https://play.rust-lang.org/meta/crates', {
+        fetch_with_timeout(build_playground_url('/meta/crates'), {
             headers: {
                 'Content-Type': 'application/json',
             },
@@ -59,9 +107,17 @@ function mdbook_something_else_has_focus(e) {
         })
             .then(response => response.json())
             .then(response => {
-            // get list of crates available in the rust playground
-                const playground_crates = response.crates.map(item => item['id']);
+                if (!response || !Array.isArray(response.crates)) {
+                    return;
+                }
+                // get list of crates available in the rust playground
+                const playground_crates = response.crates
+                    .filter(item => item && typeof item['id'] === 'string')
+                    .map(item => item['id']);
                 playgrounds.forEach(block => handle_crate_list_update(block, playground_crates));
+            })
+            .catch(() => {
+                // Ignore playground metadata fetch failures when offline or blocked.
             });
     }
 
@@ -173,14 +229,14 @@ function mdbook_something_else_has_focus(e) {
             params.version = "nightly";
         }
 
-        result_block.innerText = "Running...";
+        result_block.textContent = "Running...";
         // hide stderr block while running
-        result_stderr_block.innerText = "";
+        result_stderr_block.textContent = "";
         result_stderr_block.classList.add("hidden");
 
         const playgroundModified = isPlaygroundModified(code_block);
         const startTime = window.performance.now();
-        fetch_with_timeout("https://play.rust-lang.org/execute", {
+        fetch_with_timeout(build_playground_url("/execute"), {
             headers: {
                 'Content-Type': "application/json",
             },
@@ -190,25 +246,32 @@ function mdbook_something_else_has_focus(e) {
         })
         .then(response => response.json())
         .then(response => {
+            if (!response || typeof response !== 'object') {
+                throw new Error('Invalid playground response');
+            }
             const endTime = window.performance.now();
-            gtag("event", "playground", {
-                "modified": playgroundModified,
-                "error": (response.error == null) ? null : 'compilation_error',
-                "latency": (endTime - startTime) / 1000,
-            });
+            const responseError = typeof response.error === 'string' ? response.error : '';
+            if (typeof gtag === 'function') {
+                gtag("event", "playground", {
+                    "modified": playgroundModified,
+                    "error": responseError === '' ? null : 'compilation_error',
+                    "latency": (endTime - startTime) / 1000,
+                });
+            }
 
-            if (response.error != null && response.error != '') {
+            if (responseError !== '') {
                 // output the error if there's any. e.g. timeout
-                result_block.innerText = response.error;
+                result_block.textContent = responseError;
                 result_block.classList.remove("result-no-output");
                 return;
             }
 
-            if (response.stdout.trim() === '') {
-                result_block.innerText = "No output";
+            const stdout = typeof response.stdout === 'string' ? response.stdout : '';
+            if (stdout.trim() === '') {
+                result_block.textContent = "No output";
                 result_block.classList.add("result-no-output");
             } else {
-                result_block.innerText = response.stdout;
+                result_block.textContent = stdout;
                 result_block.classList.remove("result-no-output");
             }
 
@@ -218,21 +281,25 @@ function mdbook_something_else_has_focus(e) {
             // Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.60s
             // Running `target/debug/playground`
             // ====================
-            const compileMsgRegex = /^\s+Compiling(.+)\s+Finished(.+)\s+Running(.+)\n/;
-            response.stderr = response.stderr.replace(compileMsgRegex, "");
-            if (response.stderr.trim() !== '') {
+            const compileMsgRegex = /^[ \t]+Compiling [^\n]+\n[ \t]+Finished [^\n]+\n[ \t]+Running [^\n]+\n/;
+            const rawStderr = typeof response.stderr === 'string' ? response.stderr : '';
+            const stderr = rawStderr.replace(compileMsgRegex, "");
+            if (stderr.trim() !== '') {
                 result_stderr_block.classList.remove("hidden");
-                result_stderr_block.innerText = response.stderr;
+                result_stderr_block.textContent = stderr;
             }
         })
         .catch(error => {
             const endTime = window.performance.now();
-            gtag("event", "playground", {
-                "modified": playgroundModified,
-                "error": error.message,
-                "latency": (endTime - startTime) / 1000,
-            });
-            result_block.innerText = "Playground Communication: " + error.message
+            const message = error && typeof error.message === 'string' ? error.message : String(error);
+            if (typeof gtag === 'function') {
+                gtag("event", "playground", {
+                    "modified": playgroundModified,
+                    "error": message,
+                    "latency": (endTime - startTime) / 1000,
+                });
+            }
+            result_block.textContent = "Playground Communication: " + message;
         });
     }
 
@@ -474,7 +541,11 @@ function mdbook_something_else_has_focus(e) {
     }
 
     function delete_saved_theme() {
-        localStorage.removeItem('mdbook-theme');
+        try {
+            localStorage.removeItem('mdbook-theme');
+        } catch {
+            // ignore error.
+        }
     }
 
     function get_theme() {
@@ -778,13 +849,13 @@ function mdbook_something_else_has_focus(e) {
 
         function next() {
             const nextButton = document.querySelector('.nav-chapters.next');
-            if (nextButton) {
+            if (nextButton && isSafeSameOriginUrl(nextButton.href)) {
                 window.location.href = nextButton.href;
             }
         }
         function prev() {
             const previousButton = document.querySelector('.nav-chapters.previous');
-            if (previousButton) {
+            if (previousButton && isSafeSameOriginUrl(previousButton.href)) {
                 window.location.href = previousButton.href;
             }
         }
@@ -792,6 +863,11 @@ function mdbook_something_else_has_focus(e) {
             const container = document.getElementById('mdbook-help-container');
             const overlay = document.getElementById('mdbook-help-popup');
             container.style.display = 'flex';
+
+            const cleanup = () => {
+                container.removeEventListener('mousedown', mouseHandler);
+                document.removeEventListener('keydown', escapeKeyHandler, true);
+            };
 
             // Clicking outside the popup will dismiss it.
             const mouseHandler = event => {
@@ -803,7 +879,7 @@ function mdbook_something_else_has_focus(e) {
                 }
                 event.preventDefault();
                 event.stopPropagation();
-                document.removeEventListener('mousedown', mouseHandler);
+                cleanup();
                 hideHelp();
             };
 
@@ -812,13 +888,12 @@ function mdbook_something_else_has_focus(e) {
                 if (event.key === 'Escape') {
                     event.preventDefault();
                     event.stopPropagation();
-                    document.removeEventListener('keydown', escapeKeyHandler, true);
+                    cleanup();
                     hideHelp();
                 }
             };
             document.addEventListener('keydown', escapeKeyHandler, true);
-            document.getElementById('mdbook-help-container')
-                .addEventListener('mousedown', mouseHandler);
+            container.addEventListener('mousedown', mouseHandler);
         }
         function hideHelp() {
             document.getElementById('mdbook-help-container').style.display = 'none';
@@ -862,12 +937,12 @@ function mdbook_something_else_has_focus(e) {
     const clipButtons = document.querySelectorAll('.clip-button');
 
     function hideTooltip(elem) {
-        elem.firstChild.innerText = '';
+        elem.firstChild.textContent = '';
         elem.className = 'clip-button';
     }
 
     function showTooltip(elem, msg) {
-        elem.firstChild.innerText = msg;
+        elem.firstChild.textContent = msg;
         elem.className = 'clip-button tooltipped';
     }
 

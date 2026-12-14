@@ -83,11 +83,11 @@
                 let theme = localStorage.getItem('mdbook-theme');
                 let sidebar = localStorage.getItem('mdbook-sidebar');
 
-                if (theme.startsWith('"') && theme.endsWith('"')) {
+                if (theme && theme.startsWith('"') && theme.endsWith('"')) {
                     localStorage.setItem('mdbook-theme', theme.slice(1, theme.length - 1));
                 }
 
-                if (sidebar.startsWith('"') && sidebar.endsWith('"')) {
+                if (sidebar && sidebar.startsWith('"') && sidebar.endsWith('"')) {
                     localStorage.setItem('mdbook-sidebar', sidebar.slice(1, sidebar.length - 1));
                 }
             } catch (e) { }
@@ -210,7 +210,9 @@
                           langToggle.addEventListener("click", (event) => {
                               langList.style.display = langList.style.display == "block" ? "none" : "block";
                           });
-                          let selectedLang = document.getElementById(currentLang);
+                          let selectedLang = Array.from(langList.querySelectorAll("a")).find(
+                              (lang) => lang.id === currentLang
+                          );
                           if (selectedLang) {
                               selectedLang.parentNode.classList.add("theme-selected");
                           }
@@ -238,9 +240,21 @@
 
                               let link = this.querySelector("a");
                               if (link && window.location.href !== link.href) {
-                                let targetUrl = new URL(link.href, window.location.href);
-                                if (targetUrl.origin === window.location.origin) {
-                                  window.location.href = targetUrl.href;
+                                try {
+                                  let targetUrl = new URL(link.href, window.location.href);
+                                  let allowedProtocol =
+                                    targetUrl.protocol === "http:" ||
+                                    targetUrl.protocol === "https:" ||
+                                    (targetUrl.protocol === "file:" &&
+                                      window.location.protocol === "file:");
+                                  if (
+                                    allowedProtocol &&
+                                    targetUrl.origin === window.location.origin
+                                  ) {
+                                    window.location.href = targetUrl.href;
+                                  }
+                                } catch {
+                                  // Ignore invalid navigation targets.
                                 }
                               }
                             });
@@ -368,9 +382,10 @@
 
         {{#if live_reload_endpoint}}
         <!-- Livereload script (if served using the cli tool) -->
-        <script>
+        <script data-endpoint="{{ live_reload_endpoint }}">
             const wsProtocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
-            const wsAddress = wsProtocol + "//" + location.host + "/" + "{{{live_reload_endpoint}}}";
+            const wsEndpoint = document.currentScript.dataset.endpoint || '';
+            const wsAddress = wsProtocol + "//" + location.host + "/" + wsEndpoint;
             const socket = new WebSocket(wsAddress);
             socket.onmessage = function (event) {
                 if (event.data === "reload") {
@@ -451,14 +466,21 @@
                     ? fragmentMap[window.location.hash]
                     : null;
                 if (typeof target === "string") {
-                    let url = new URL(target, window.location.href);
-                    if (
-                        url.origin === window.location.origin &&
-                        (url.protocol === "http:" ||
+                    try {
+                        let url = new URL(target, window.location.href);
+                        let allowedProtocol =
+                            url.protocol === "http:" ||
                             url.protocol === "https:" ||
-                            url.protocol === "file:")
-                    ) {
-                        window.location.replace(url.href);
+                            (url.protocol === "file:" &&
+                                window.location.protocol === "file:");
+                        if (
+                            allowedProtocol &&
+                            url.origin === window.location.origin
+                        ) {
+                            window.location.replace(url.href);
+                        }
+                    } catch {
+                        // Ignore malformed fragment redirect targets.
                     }
                 }
             });

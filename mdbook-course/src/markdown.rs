@@ -44,7 +44,7 @@ pub fn relative_link(
 /// This will round times longer than 5 minutes to the next 5-minute interval.
 pub fn duration(mut minutes: u64) -> String {
     if minutes > 5 {
-        minutes += 4;
+        minutes = minutes.saturating_add(4);
         minutes -= minutes % 5;
     }
 
@@ -193,6 +193,11 @@ mod test {
     #[test]
     fn duration_hours_mins() {
         assert_eq!(duration(130), "2 hours and 10 minutes");
+    }
+
+    #[test]
+    fn duration_max_does_not_overflow() {
+        assert!(!duration(u64::MAX).is_empty());
     }
 
     #[test]

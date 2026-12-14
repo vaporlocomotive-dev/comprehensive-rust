@@ -92,6 +92,8 @@ jobs:
           for p in pathlib.Path("po").iterdir():
               if p.suffix != ".po":
                   continue
+              if p.is_symlink() or not p.is_file():
+                  raise ValueError(f"Invalid translation file in po/: {p.name!r}")
               if not valid_lang.fullmatch(p.stem):
                   raise ValueError(f"Invalid language code in po/: {p.name!r}")
               languages.append(p.stem)

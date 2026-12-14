@@ -76,7 +76,7 @@ class CheckMsgidChangesTests(unittest.TestCase):
                     return subprocess.CompletedProcess(
                         cmd,
                         0,
-                        stdout=os.fsencode(str(po_path) + "\0"),
+                        stdout=os.fsencode("po.po\0"),
                     )
                 if "--unified=0" in cmd:
                     return subprocess.CompletedProcess(cmd, 0, stdout="")
@@ -87,9 +87,11 @@ class CheckMsgidChangesTests(unittest.TestCase):
                     '00000000 (Not Committed Yet 2) msgstr "bye"\n',
                 )
 
-            with mock.patch.object(module.subprocess, "run",
-                                   side_effect=fake_run):
-                self.assertEqual(module.main(), 0)
+            with mock.patch.object(module.os, "getcwd", return_value=tmp):
+                with mock.patch.object(
+                    module.subprocess, "run", side_effect=fake_run
+                ):
+                    self.assertEqual(module.main(), 0)
 
             self.assertEqual(len(calls), 3)
             for cmd, kwargs in calls:
@@ -204,6 +206,85 @@ class CheckMsgidChangesTests(unittest.TestCase):
             res = self.run_script(tmp)
             self.assertEqual(res.returncode, 1)
             self.assertIn("sep.po:3", res.stdout)
+
+    def test_rejects_pot_creation_date_spoofing_outside_header(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = pathlib.Path(tmp)
+            self.init_repo(tmp)
+            po_file = tmp_path / "ko.po"
+            po_file.write_text(
+                'msgid ""\n'
+                'msgstr ""\n'
+                '"POT-Creation-Date: 2026-01-01\\n"\n\n'
+                'msgid "old"\n'
+                'msgstr "val"\n',
+                encoding="utf-8",
+            )
+            self.run_git(tmp, "add", "--", "ko.po")
+            self.run_git(tmp, "commit", "-m", "initial")
+
+            # Spoofing POT-Creation-Date in a comment or msgstr must not bypass msgid check.
+            po_file.write_text(
+                'msgid ""\n'
+                'msgstr ""\n'
+                '"POT-Creation-Date: 2026-01-01\\n"\n\n'
+                '# "POT-Creation-Date: 2026-02-01\\n"\n'
+                'msgid "tampered"\n'
+                'msgstr "POT-Creation-Date: 2026-02-01\\n"\n',
+                encoding="utf-8",
+            )
+            res = self.run_script(tmp)
+            self.assertEqual(res.returncode, 1)
+            self.assertIn("Changed msgid in file ko.po:6", res.stdout)
+
+    def test_rejects_symlink_traversal_and_oversized_po_files(self):
+        module = load_module()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp) / "repo"
+            outside = pathlib.Path(tmp) / "outside.po"
+            (root / "po").mkdir(parents=True)
+            outside.write_text('msgid "x"\nmsgstr "y"\n', encoding="utf-8")
+            (root / "po" / "ok.po").write_text(
+                'msgid "x"\nmsgstr "y"\n', encoding="utf-8"
+            )
+            (root / "po" / "big.po").write_text("a" * 200, encoding="utf-8")
+            os.symlink(outside, root / "po" / "link.po")
+
+            for bad in ["../outside.po", str(outside), "po/link.po", "po/./ok.po"]:
+                with self.assertRaises(ValueError):
+                    module.resolve_safe_po_path(str(root), bad)
+
+            with self.assertRaises(ValueError):
+                module.resolve_safe_po_path(str(root), "po/big.po", max_bytes=64)
+
+    def test_handles_malformed_po_without_bleeding_msgid_state(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = pathlib.Path(tmp)
+            self.init_repo(tmp)
+            po_file = tmp_path / "malformed.po"
+            po_file.write_text(
+                'msgid "unterminated"\n'
+                '\n'
+                '# translator note\n'
+                'msgid "next"\n'
+                'msgstr "orig"\n',
+                encoding="utf-8",
+            )
+            self.run_git(tmp, "add", "--", "malformed.po")
+            self.run_git(tmp, "commit", "-m", "initial")
+
+            # Editing only the comment after an unterminated msgid must not
+            # misreport the comment as a changed msgid.
+            po_file.write_text(
+                'msgid "unterminated"\n'
+                '\n'
+                '# translator note updated\n'
+                'msgid "next"\n'
+                'msgstr "orig"\n',
+                encoding="utf-8",
+            )
+            res = self.run_script(tmp)
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
 
 
 if __name__ == "__main__":

@@ -145,7 +145,9 @@ impl Courses {
             {
                 let course = courses.course_mut(course_name);
                 let session = course.session_mut(session_name);
-                session.target_minutes += frontmatter.target_minutes.unwrap_or(0);
+                session.target_minutes = session
+                    .target_minutes
+                    .saturating_add(frontmatter.target_minutes.unwrap_or(0));
                 session.add_segment(frontmatter, chapter)?;
             }
         }
@@ -230,7 +232,7 @@ impl Course {
     /// This includes breaks between segments, but does not count time between
     /// between sessions.
     pub fn minutes(&self) -> u64 {
-        self.into_iter().map(|s| s.minutes()).sum()
+        self.into_iter().map(|s| s.minutes()).fold(0, u64::saturating_add)
     }
 
     /// Return the target duration of this course, as the sum of all segment
@@ -239,7 +241,7 @@ impl Course {
     /// This includes breaks between segments, but does not count time between
     /// sessions.
     pub fn target_minutes(&self) -> u64 {
-        self.into_iter().map(|s| s.target_minutes()).sum()
+        self.into_iter().map(|s| s.target_minutes()).fold(0, u64::saturating_add)
     }
 
     /// Generate a Markdown schedule for this course, for placement at the given
@@ -324,14 +326,16 @@ impl Session {
 
     /// Return the total duration of this session.
     pub fn minutes(&self) -> u64 {
-        let instructional_time: u64 = self.into_iter().map(|s| s.minutes()).sum();
+        let instructional_time: u64 =
+            self.into_iter().map(|s| s.minutes()).fold(0, u64::saturating_add);
         if instructional_time == 0 {
             return instructional_time;
         }
-        let breaks = (self.into_iter().filter(|s| s.minutes() > 0).count() - 1)
-            as u64
-            * BREAK_DURATION;
-        instructional_time + breaks
+        let breaks =
+            (self.into_iter().filter(|s| s.minutes() > 0).count().saturating_sub(1)
+                as u64)
+                .saturating_mul(BREAK_DURATION);
+        instructional_time.saturating_add(breaks)
     }
 
     /// Return the target duration of this session.
@@ -376,7 +380,7 @@ impl Segment {
     /// Return the total duration of this segment (the sum of the durations of
     /// the enclosed slides).
     pub fn minutes(&self) -> u64 {
-        self.into_iter().map(|s| s.minutes()).sum()
+        self.into_iter().map(|s| s.minutes()).fold(0, u64::saturating_add)
     }
 
     pub fn outline(&self) -> String {
@@ -413,7 +417,7 @@ impl Slide {
     }
 
     fn add_frontmatter(&mut self, frontmatter: &Frontmatter) {
-        self.minutes += frontmatter.minutes.unwrap_or(0);
+        self.minutes = self.minutes.saturating_add(frontmatter.minutes.unwrap_or(0));
     }
 
     fn push_source_path(&mut self, source_path: &Option<PathBuf>) {

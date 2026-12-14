@@ -30,12 +30,14 @@ check-redirects.py <root directory of the repository> <commit to compare (e.g. o
 """
 
 import os
+import stat
 import subprocess
 import sys
 
 # NOTE: Update INVALID_FILE_EXTENSION_ERROR if ALLOWED_REDIRECT_EXTENSIONS is modified
 ALLOWED_REDIRECT_EXTENSIONS = [".html", ""]
 INVALID_FILE_EXTENSION_ERROR = f'Invalid file extension. Path must be a directory or a file ending in ".html".'
+MAX_BOOK_TOML_BYTES = 4 * 1024 * 1024
 
 
 class InvalidRedirectEntry:
@@ -49,7 +51,15 @@ class InvalidRedirectEntry:
 
 
 def is_safe_relative_redirect(path):
-    if not path or "\0" in path or "\\" in path or "://" in path:
+    if (
+        not path
+        or "\0" in path
+        or "\\" in path
+        or ":" in path
+        or "?" in path
+        or "#" in path
+        or any(ord(ch) < 0x20 or ord(ch) == 0x7F or ch.isspace() for ch in path)
+    ):
         return False
     if os.path.isabs(path) or path.startswith("/"):
         return False
@@ -62,24 +72,81 @@ def is_within_directory(path, root):
     return path_real == root_real or path_real.startswith(root_real + os.sep)
 
 
+def has_symlink_component(path, root):
+    root_real = os.path.realpath(root)
+    if os.path.islink(root):
+        return True
+    rel = os.path.relpath(path, root)
+    if rel == ".":
+        return False
+    current = root_real
+    for part in rel.split(os.sep):
+        if part in ("", "."):
+            continue
+        if part == "..":
+            return True
+        current = os.path.join(current, part)
+        if os.path.islink(current):
+            return True
+    return False
+
+
+def replace_suffix(value, old_suffix, new_suffix):
+    if value.endswith(old_suffix):
+        return value[:-len(old_suffix)] + new_suffix
+    return value
+
+
 def md_to_html_redirect_source(md_file):
-    return md_file.replace("src/", "", 1).replace(".md", ".html")
+    rel = md_file[len("src/"):] if md_file.startswith("src/") else md_file
+    return replace_suffix(rel, ".md", ".html")
 
 
 def html_redirect_target_to_md(redirect_source, redirect_target):
-    if not (is_safe_relative_redirect(redirect_source)
-            and is_safe_relative_redirect(redirect_target)):
+    if not (
+        is_safe_relative_redirect(redirect_source)
+        and is_safe_relative_redirect(redirect_target)
+    ):
+        return None
+    if os.path.islink("src"):
         return None
     redirect_source_directory = os.path.normpath(
-        os.path.join("src", os.path.dirname(redirect_source)))
+        os.path.join("src", os.path.dirname(redirect_source))
+    )
     if not is_within_directory(redirect_source_directory, "src"):
         return None
-    redirect_target_md_file = redirect_target.replace(".html", ".md")
+    redirect_target_md_file = replace_suffix(redirect_target, ".html", ".md")
     candidate = os.path.normpath(
-        os.path.join(redirect_source_directory, redirect_target_md_file))
+        os.path.join(redirect_source_directory, redirect_target_md_file)
+    )
     if not is_within_directory(candidate, "src"):
         return None
+    if has_symlink_component(candidate, "src"):
+        return None
     return candidate
+
+
+def read_book_toml_lines(book_toml_path, max_bytes=MAX_BOOK_TOML_BYTES):
+    if os.path.islink(book_toml_path):
+        raise ValueError(f"Refusing to follow symlinked {book_toml_path}")
+    st = os.lstat(book_toml_path)
+    if not stat.S_ISREG(st.st_mode):
+        raise ValueError(f"{book_toml_path} is not a regular file")
+    if st.st_size > max_bytes:
+        raise ValueError(
+            f"{book_toml_path} exceeds maximum size of {max_bytes} bytes"
+        )
+    lines = []
+    total_bytes = 0
+    with open(book_toml_path, "r", encoding="utf-8") as f:
+        for line in f:
+            total_bytes += len(line.encode("utf-8"))
+            if total_bytes > max_bytes:
+                raise ValueError(
+                    f"{book_toml_path} exceeds maximum size of {max_bytes} bytes"
+                )
+            lines.append(line)
+    return lines
 
 
 def main():
@@ -96,7 +163,11 @@ def main():
         print(f"Error: {repo_root} is not a directory")
         sys.exit(1)
 
-    if not commit or commit.startswith("-"):
+    if (
+        not commit
+        or commit.startswith("-")
+        or any(ord(ch) < 0x20 or ord(ch) == 0x7F or ch.isspace() for ch in commit)
+    ):
         print(f"Error: invalid commit ref {commit!r}")
         sys.exit(1)
 
@@ -116,18 +187,22 @@ def main():
         sys.exit(1)
 
     deleted_files = [
-        f for f in os.fsdecode(diff_res.stdout).split("\0")
+        f
+        for f in os.fsdecode(diff_res.stdout).split("\0")
         if f.startswith("src/") and f.endswith(".md")
     ]
 
     # Read book.toml and extract redirects
     book_toml_path = "book.toml"
-    if not os.path.exists(book_toml_path):
+    if not os.path.lexists(book_toml_path):
         print(f"Error: {book_toml_path} not found in {repo_root}")
         sys.exit(1)
 
-    with open(book_toml_path, "r") as f:
-        lines = f.readlines()
+    try:
+        lines = read_book_toml_lines(book_toml_path)
+    except (OSError, ValueError) as e:
+        print(f"Error reading {book_toml_path}: {e}")
+        sys.exit(1)
 
     invalid_redirect_entries = []
     redirects = {}
@@ -192,7 +267,7 @@ def main():
         # Swap .md with .html and remove src/ prefix if it's relative to site root
         # Usually redirects in book.toml for mdbook are relative to the output root.
         # If the file is src/foo/bar.md, it becomes foo/bar.html in the output.
-        html_file = md_file.replace("src/", "", 1).replace(".md", ".html")
+        html_file = md_to_html_redirect_source(md_file)
         if html_file not in redirects:
             missing_redirects.append(md_file)
 

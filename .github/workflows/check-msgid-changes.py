@@ -40,8 +40,114 @@ Commit and push to the branch again.
 
 import io
 import os
+import re
+import stat
 import subprocess
 import sys
+
+MAX_PO_FILE_BYTES = 32 * 1024 * 1024
+
+HUNK_HEADER_RE = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@")
+POT_CREATION_DATE_ADD_RE = re.compile(
+    r'^\+"POT-Creation-Date:[ \t]*[^"\\\r\n]+\\n"[ \t]*\r?$'
+)
+MSGID_START_RE = re.compile(r"^msgid(?:_plural)?(?:[ \t]|$)")
+EMPTY_MSGID_RE = re.compile(r'^msgid[ \t]+""[ \t]*\r?$')
+MSGSTR_START_RE = re.compile(r"^msgstr(?:\[\d+\])?(?:[ \t]|$)")
+MSGCTXT_START_RE = re.compile(r"^msgctxt(?:[ \t]|$)")
+
+
+def resolve_safe_po_path(repo_root, filename, max_bytes=MAX_PO_FILE_BYTES):
+    """Validate that `filename` is a regular, non-symlink file within `repo_root`."""
+    if (
+        not filename
+        or "\0" in filename
+        or "\\" in filename
+        or os.path.isabs(filename)
+        or filename.startswith("/")
+    ):
+        raise ValueError(f"Unsafe .po path: {filename!r}")
+
+    parts = filename.split("/")
+    if any(part in ("", ".", "..") for part in parts):
+        raise ValueError(f"Unsafe .po path component: {filename!r}")
+
+    root_real = os.path.realpath(repo_root)
+    current = root_real
+    for part in parts:
+        current = os.path.join(current, part)
+        if os.path.islink(current):
+            raise ValueError(f"Refusing to follow symlink in .po path: {filename!r}")
+
+    st = os.lstat(current)
+    if not stat.S_ISREG(st.st_mode):
+        raise ValueError(f"Refusing to read non-regular .po file: {filename!r}")
+    if st.st_size > max_bytes:
+        raise ValueError(
+            f".po file {filename!r} exceeds maximum size of {max_bytes} bytes"
+        )
+
+    resolved = os.path.realpath(current)
+    if not (resolved == root_real or resolved.startswith(root_real + os.sep)):
+        raise ValueError(f".po path escapes repository root: {filename!r}")
+    return current
+
+
+def read_po_lines_bounded(path, max_bytes=MAX_PO_FILE_BYTES):
+    """Read a .po file line-by-line preserving LF boundaries and size limits."""
+    lines = []
+    total_bytes = 0
+    with open(
+        path,
+        "r",
+        encoding="utf-8",
+        errors="surrogateescape",
+        newline="\n",
+    ) as f:
+        while True:
+            line = f.readline()
+            if not line:
+                break
+            total_bytes += len(line.encode("utf-8", errors="surrogateescape"))
+            if total_bytes > max_bytes:
+                raise ValueError(
+                    f".po file {path!r} exceeds maximum size of {max_bytes} bytes"
+                )
+            lines.append(line)
+    return lines
+
+
+def find_header_end_line(po_lines):
+    """Return the last 1-based line number belonging to the PO header block."""
+    for idx, line in enumerate(po_lines, start=1):
+        stripped = line.lstrip(" \t")
+        if MSGID_START_RE.match(stripped) and not EMPTY_MSGID_RE.match(stripped):
+            return idx - 1
+    return len(po_lines)
+
+
+def has_header_pot_creation_date_change(diff_stdout, header_end_line):
+    """Return True only if POT-Creation-Date changed inside the PO header block."""
+    new_line = None
+    for raw_line in io.StringIO(diff_stdout, newline="\n"):
+        line = raw_line.rstrip("\n")
+        hunk = HUNK_HEADER_RE.match(line)
+        if hunk:
+            new_line = int(hunk.group(1))
+            continue
+        if new_line is None:
+            continue
+        if line.startswith("+++ ") or line.startswith("--- "):
+            continue
+        if line.startswith("+"):
+            if new_line <= header_end_line and POT_CREATION_DATE_ADD_RE.match(line):
+                return True
+            new_line += 1
+        elif line.startswith("-"):
+            continue
+        elif line.startswith(" "):
+            new_line += 1
+    return False
 
 
 def main():
@@ -50,6 +156,7 @@ def main():
 
     # TODO: use Git plumbing commands instead of porcelain, see
     # https://mirrors.edge.kernel.org/pub/software/scm/git/docs/git.html.
+    repo_root = os.getcwd()
     diff_names = subprocess.run(
         ["git", "diff", "--name-only", "--diff-filter=d", "-z"],
         shell=False,
@@ -60,9 +167,18 @@ def main():
         if not filename.endswith(".po"):
             continue
 
-        # If POT-Creation-Date has changed, then we assume that the commit
-        # is the result of `msgmerge --update`. It is expected that the
-        # `msgid` fields change when `msgmerge` is run, so there is
+        try:
+            safe_path = resolve_safe_po_path(repo_root, filename)
+            po_lines = read_po_lines_bounded(safe_path)
+        except (OSError, ValueError) as err:
+            print(f"Error inspecting {filename}: {err}")
+            return 1
+
+        header_end_line = find_header_end_line(po_lines)
+
+        # If POT-Creation-Date in the PO header has changed, then we assume
+        # that the commit is the result of `msgmerge --update`. It is expected
+        # that the `msgid` fields change when `msgmerge` is run, so there is
         # nothing to check.
         diff_content = subprocess.run(
             ["git", "diff", "--unified=0", "--", filename],
@@ -72,7 +188,9 @@ def main():
             text=True,
             errors="surrogateescape",
         )
-        if "POT-Creation-Date" in diff_content.stdout:
+        if has_header_pot_creation_date_change(
+            diff_content.stdout, header_end_line
+        ):
             print(
                 f"Assuming {filename} was changed automatically, skipping msgid check"
             )
@@ -88,36 +206,32 @@ def main():
         )
         changed_lines = {
             i + 1
-            for i, line in enumerate(io.StringIO(blame.stdout).readlines())
+            for i, line in enumerate(io.StringIO(blame.stdout, newline="\n"))
             if line.startswith("00000000")
         }
 
-        # Look for a changed line between `msgid` and `msgstr`.
+        # Look for a changed line within a `msgid` / `msgid_plural` block.
         saw_msgid = False
-        with open(
-                filename,
-                "r",
-                encoding="utf-8",
-                errors="surrogateescape",
-        ) as f:
-            line = f.readline()
-            line_number = 1
+        for line_number, line in enumerate(po_lines, start=1):
+            stripped = line.lstrip(" \t")
+            if MSGID_START_RE.match(stripped):
+                saw_msgid = True
+            elif (
+                MSGSTR_START_RE.match(stripped)
+                or MSGCTXT_START_RE.match(stripped)
+                or stripped.startswith("#")
+                or stripped.strip() == ""
+            ):
+                saw_msgid = False
+            elif not stripped.startswith('"'):
+                saw_msgid = False
 
-            while line:
-                if line.startswith("msgid"):
-                    saw_msgid = True
-                elif line.startswith("msgstr"):
-                    saw_msgid = False
-
-                if saw_msgid and line_number in changed_lines:
-                    print(f"Changed msgid in file {filename}:{line_number}!")
-                    print(
-                        "Please read https://github.com/google/comprehensive-rust/blob/main/TRANSLATIONS.md#creating-and-updating-translations."
-                    )
-                    return 1
-
-                line_number += 1
-                line = f.readline()
+            if saw_msgid and line_number in changed_lines:
+                print(f"Changed msgid in file {filename}:{line_number}!")
+                print(
+                    "Please read https://github.com/google/comprehensive-rust/blob/main/TRANSLATIONS.md#creating-and-updating-translations."
+                )
+                return 1
 
     return 0
 
