@@ -42,6 +42,24 @@ fn is_yaml_indicator_boundary(prev: Option<char>) -> bool {
     }
 }
 
+fn validate_no_ambiguous_line_breaks(raw: &str) -> anyhow::Result<()> {
+    let mut chars = raw.chars().peekable();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '\r' if chars.peek() != Some(&'\n') => {
+                anyhow::bail!("frontmatter must not contain bare carriage returns");
+            }
+            '\u{0085}' | '\u{2028}' | '\u{2029}' => {
+                anyhow::bail!(
+                    "frontmatter must not contain Unicode line separators"
+                );
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 /// Reject oversized, deeply nested, or alias/anchor/merge/tag-bearing YAML
 /// frontmatter before handing it to `serde_yaml`.
 pub fn validate_frontmatter_yaml(raw: &str) -> anyhow::Result<()> {
@@ -50,6 +68,7 @@ pub fn validate_frontmatter_yaml(raw: &str) -> anyhow::Result<()> {
         "frontmatter exceeds maximum size of {MAX_FRONTMATTER_BYTES} bytes"
     );
     ensure!(!raw.contains('\0'), "frontmatter contains NUL byte");
+    validate_no_ambiguous_line_breaks(raw)?;
 
     let mut line_count = 0usize;
     let mut flow_depth = 0usize;
@@ -77,6 +96,7 @@ pub fn validate_frontmatter_yaml(raw: &str) -> anyhow::Result<()> {
         let mut in_single = false;
         let mut in_double = false;
         let mut escaped = false;
+        let mut at_node_start = true;
         let mut prev: Option<char> = None;
         let mut chars = line.chars().peekable();
 
@@ -104,9 +124,19 @@ pub fn validate_frontmatter_yaml(raw: &str) -> anyhow::Result<()> {
                 continue;
             }
 
+            let next_is_sep = chars
+                .peek()
+                .is_none_or(|c| c.is_whitespace() || matches!(c, ',' | ']' | '}'));
+
             match ch {
-                '\'' => in_single = true,
-                '"' => in_double = true,
+                '\'' if at_node_start => {
+                    in_single = true;
+                    at_node_start = false;
+                }
+                '"' if at_node_start => {
+                    in_double = true;
+                    at_node_start = false;
+                }
                 '#' if prev.is_none_or(char::is_whitespace) => break,
                 '&' | '*' if is_yaml_indicator_boundary(prev) => {
                     anyhow::bail!(
@@ -116,6 +146,11 @@ pub fn validate_frontmatter_yaml(raw: &str) -> anyhow::Result<()> {
                 '!' if is_yaml_indicator_boundary(prev) => {
                     anyhow::bail!("YAML tags are not allowed in frontmatter");
                 }
+                '|' | '>' if at_node_start => {
+                    anyhow::bail!(
+                        "YAML block scalars are not allowed in frontmatter"
+                    );
+                }
                 '<' if is_yaml_indicator_boundary(prev)
                     && chars.peek() == Some(&'<') =>
                 {
@@ -124,6 +159,7 @@ pub fn validate_frontmatter_yaml(raw: &str) -> anyhow::Result<()> {
                 '[' | '{' => {
                     flow_depth += 1;
                     flow_tokens += 1;
+                    at_node_start = true;
                     ensure!(
                         flow_depth <= MAX_YAML_FLOW_DEPTH,
                         "frontmatter YAML nesting exceeds maximum depth of {MAX_YAML_FLOW_DEPTH}"
@@ -135,11 +171,29 @@ pub fn validate_frontmatter_yaml(raw: &str) -> anyhow::Result<()> {
                 }
                 ']' | '}' => {
                     flow_depth = flow_depth.saturating_sub(1);
+                    at_node_start = false;
                 }
-                _ => {}
+                ',' => {
+                    at_node_start = true;
+                }
+                ':' if next_is_sep => {
+                    at_node_start = true;
+                }
+                '-' | '?' if at_node_start && next_is_sep => {
+                    at_node_start = true;
+                }
+                c if c.is_whitespace() => {}
+                _ => {
+                    at_node_start = false;
+                }
             }
             prev = Some(ch);
         }
+
+        ensure!(
+            !in_single && !in_double,
+            "multiline or unterminated quoted strings are not allowed in frontmatter"
+        );
     }
 
     Ok(())
@@ -258,5 +312,40 @@ mod tests {
                 "expected {bad:?} to be rejected"
             );
         }
+    }
+
+    #[test]
+    fn rejects_frontmatter_validator_bypasses() {
+        // Bare CR / Unicode line breaks must not hide YAML after a comment.
+        for bad in [
+            "# comment\ra: &a [\"x\", \"x\"]\rb: *a",
+            "# comment\u{2028}a: &a [\"x\", \"x\"]",
+            "# comment\u{0085}a: !!str foo",
+            // Mid-scalar quotes must not suppress anchor/alias/nesting checks.
+            "a'b: &a [\"x\", \"x\"]",
+            "foo 'bar: &a [\"x\", \"x\"] # '",
+            "{a:'x: &a [\"x\", \"x\"], b: 'z'}",
+            "a\"b: [[[[[1]]]]]",
+            // Multiline quoted scalars must not desync quote state across lines.
+            "'key\n ': &a [\"x\", \"x\"]",
+            "\"key\n \": &a [\"x\", \"x\"]",
+            // Block scalars must be rejected.
+            "course: |\n  Rust",
+            "course: >\n  Rust",
+        ] {
+            assert!(
+                validate_frontmatter_yaml(bad).is_err(),
+                "expected {bad:?} to be rejected by validate_frontmatter_yaml"
+            );
+        }
+
+        // Plain scalars containing apostrophes and CRLF line endings remain valid.
+        let chapter = chapter_with(
+            "---\r\ncourse: Don't panic\r\nsession: \"Rust & Safety\"\r\nminutes: 5\r\n---\r\n# Slide\r\n",
+        );
+        let (fm, _) = split_frontmatter(&chapter).unwrap();
+        assert_eq!(fm.course.as_deref(), Some("Don't panic"));
+        assert_eq!(fm.session.as_deref(), Some("Rust & Safety"));
+        assert_eq!(fm.minutes, Some(5));
     }
 }

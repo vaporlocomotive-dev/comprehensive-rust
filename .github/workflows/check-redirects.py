@@ -110,14 +110,36 @@ def html_redirect_target_to_md(redirect_source, redirect_target):
         return None
     if os.path.islink("src"):
         return None
-    redirect_source_directory = os.path.normpath(
-        os.path.join("src", os.path.dirname(redirect_source))
-    )
-    if not is_within_directory(redirect_source_directory, "src"):
+
+    source_parts = redirect_source.split("/")
+    if any(part in ("", ".", "..") for part in source_parts):
         return None
+
     redirect_target_md_file = replace_suffix(redirect_target, ".html", ".md")
-    candidate = os.path.normpath(
-        os.path.join(redirect_source_directory, redirect_target_md_file)
+    target_stripped = (
+        redirect_target_md_file[:-1]
+        if redirect_target_md_file.endswith("/")
+        else redirect_target_md_file
+    )
+    if not target_stripped:
+        return None
+    target_parts = target_stripped.split("/")
+    if any(part == "" for part in target_parts):
+        return None
+
+    resolved_parts = list(source_parts[:-1])
+    for part in target_parts:
+        if part == ".":
+            continue
+        if part == "..":
+            if not resolved_parts:
+                return None
+            resolved_parts.pop()
+        else:
+            resolved_parts.append(part)
+
+    candidate = (
+        os.path.join("src", *resolved_parts) if resolved_parts else "src"
     )
     if not is_within_directory(candidate, "src"):
         return None

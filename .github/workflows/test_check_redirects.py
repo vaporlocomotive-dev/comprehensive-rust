@@ -135,6 +135,33 @@ class CheckRedirectsTests(unittest.TestCase):
             self.assertEqual(res_link.returncode, 1)
             self.assertIn("symlinked book.toml", res_link.stdout)
 
+    def test_rejects_traversal_in_source_and_intermediate_root_escape_in_target(
+        self,
+    ):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            self.init_repo(root)
+            (root / "src" / "sub").mkdir(parents=True)
+            (root / "src" / "page.md").write_text("# Page\n")
+            (root / "book.toml").write_text(
+                "[output.html.redirect]\n"
+                '"welcome.html" = "./"\n'
+                '"a/../../src/page.html" = "page.html"\n'
+                '"../src/page.html" = "page.html"\n'
+                '"sub/old.html" = "../../src/page.html"\n'
+                '"a.html" = "../src/page.html"\n'
+            )
+            self.run_git(root, "add", ".")
+            self.run_git(root, "commit", "-m", "initial")
+
+            res = self.run_script(root, "HEAD")
+            self.assertEqual(res.returncode, 1)
+            self.assertNotIn('"welcome.html"', res.stdout)
+            self.assertIn('"a/../../src/page.html"', res.stdout)
+            self.assertIn('"../src/page.html"', res.stdout)
+            self.assertIn('"sub/old.html"', res.stdout)
+            self.assertIn('"a.html"', res.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()
