@@ -286,6 +286,62 @@ class CheckMsgidChangesTests(unittest.TestCase):
             res = self.run_script(tmp)
             self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
 
+    def test_rejects_pot_creation_date_spoofing_in_multiline_entry(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = pathlib.Path(tmp)
+            self.init_repo(tmp)
+            po_file = tmp_path / "ko.po"
+            po_file.write_text(
+                'msgid ""\n'
+                'msgstr ""\n'
+                '"POT-Creation-Date: 2026-01-01\\n"\n\n'
+                'msgid ""\n'
+                '"First multiline entry\\n"\n'
+                'msgstr ""\n'
+                '"original\\n"\n',
+                encoding="utf-8",
+            )
+            self.run_git(tmp, "add", "--", "ko.po")
+            self.run_git(tmp, "commit", "-m", "initial")
+
+            # Spoofing POT-Creation-Date in a multiline message's msgstr after
+            # the header must not bypass msgid tampering detection.
+            po_file.write_text(
+                'msgid ""\n'
+                'msgstr ""\n'
+                '"POT-Creation-Date: 2026-01-01\\n"\n\n'
+                'msgid ""\n'
+                '"Tampered multiline entry\\n"\n'
+                'msgstr ""\n'
+                '"POT-Creation-Date: 2026-02-01\\n"\n',
+                encoding="utf-8",
+            )
+            res = self.run_script(tmp)
+            self.assertEqual(res.returncode, 1)
+            self.assertIn("Changed msgid in file ko.po:6", res.stdout)
+
+    def test_rejects_pot_creation_date_spoofing_in_msgid_or_msgctxt(self):
+        module = load_module()
+        # Non-empty continuation under msgid "" is not a header entry.
+        self.assertEqual(
+            module.find_header_end_line([
+                'msgid ""\n',
+                '"POT-Creation-Date: 2026-02-01\\n"\n',
+                'msgstr ""\n',
+            ]),
+            0,
+        )
+        # msgctxt before msgid "" ends the header region before msgctxt.
+        self.assertEqual(
+            module.find_header_end_line([
+                'msgctxt "menu"\n',
+                'msgid ""\n',
+                'msgstr ""\n',
+                '"POT-Creation-Date: 2026-02-01\\n"\n',
+            ]),
+            0,
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

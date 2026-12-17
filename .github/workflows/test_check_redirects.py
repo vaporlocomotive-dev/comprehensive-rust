@@ -162,6 +162,56 @@ class CheckRedirectsTests(unittest.TestCase):
             self.assertIn('"sub/old.html"', res.stdout)
             self.assertIn('"a.html"', res.stdout)
 
+    def test_rejects_malicious_redirects_using_alternate_toml_syntax(self):
+        cases = [
+            # Trailing comment on table header previously bypassed section detection.
+            (
+                "[output.html.redirect] # bypass\n"
+                '"evil.html" = "https://evil.example/phish.html"\n'
+            ),
+            # Spaced / quoted table header.
+            (
+                '[ "output" . html . "redirect" ]\n'
+                '"evil.html" = "https://evil.example/phish.html"\n'
+            ),
+            # Inline table under [output.html].
+            (
+                "[output.html]\n"
+                'redirect = { "evil.html" = "https://evil.example/phish.html" }\n'
+            ),
+            # Dotted key under [output.html].
+            (
+                "[output.html]\n"
+                'redirect."evil.html" = "https://evil.example/phish.html"\n'
+            ),
+            # Top-level dotted key.
+            (
+                'output.html.redirect."evil.html" = "https://evil.example/phish.html"\n'
+            ),
+            # Unicode-escaped colon in basic string.
+            (
+                "[output.html.redirect]\n"
+                '"evil.html" = "https\\u003a//evil.example/phish.html"\n'
+            ),
+        ]
+        for book_toml in cases:
+            with tempfile.TemporaryDirectory() as tmp:
+                root = pathlib.Path(tmp)
+                self.init_repo(root)
+                (root / "src").mkdir()
+                (root / "src" / "page.md").write_text("# Page\n")
+                (root / "book.toml").write_text(book_toml, encoding="utf-8")
+                self.run_git(root, "add", ".")
+                self.run_git(root, "commit", "-m", "initial")
+
+                res = self.run_script(root, "HEAD")
+                self.assertEqual(
+                    res.returncode,
+                    1,
+                    f"expected rejection for:\n{book_toml}\nstdout={res.stdout}\nstderr={res.stderr}",
+                )
+                self.assertIn("evil.html", res.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

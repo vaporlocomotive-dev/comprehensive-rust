@@ -33,16 +33,20 @@ pub struct Frontmatter {
     pub session: Option<String>,
 }
 
+fn is_yaml_whitespace(c: char) -> bool {
+    matches!(c, ' ' | '\t')
+}
+
 fn is_yaml_indicator_boundary(prev: Option<char>) -> bool {
     match prev {
         None => true,
         Some(c) => {
-            c.is_whitespace() || matches!(c, ':' | ',' | '[' | '{' | '-' | '?')
+            is_yaml_whitespace(c) || matches!(c, ':' | ',' | '[' | '{' | '-' | '?')
         }
     }
 }
 
-fn validate_no_ambiguous_line_breaks(raw: &str) -> anyhow::Result<()> {
+fn validate_no_ambiguous_chars(raw: &str) -> anyhow::Result<()> {
     let mut chars = raw.chars().peekable();
     while let Some(ch) = chars.next() {
         match ch {
@@ -54,10 +58,26 @@ fn validate_no_ambiguous_line_breaks(raw: &str) -> anyhow::Result<()> {
                     "frontmatter must not contain Unicode line separators"
                 );
             }
+            '\u{FEFF}' => {
+                anyhow::bail!("frontmatter must not contain a UTF-8 BOM");
+            }
+            c if c.is_control() && !matches!(c, '\t' | '\n' | '\r') => {
+                anyhow::bail!("frontmatter must not contain control characters");
+            }
             _ => {}
         }
     }
     Ok(())
+}
+
+fn is_yaml_document_marker(line: &str) -> bool {
+    let trimmed = line.trim();
+    trimmed == "---"
+        || trimmed == "..."
+        || line.starts_with("--- ")
+        || line.starts_with("---\t")
+        || line.starts_with("... ")
+        || line.starts_with("...\t")
 }
 
 /// Reject oversized, deeply nested, or alias/anchor/merge/tag-bearing YAML
@@ -68,7 +88,7 @@ pub fn validate_frontmatter_yaml(raw: &str) -> anyhow::Result<()> {
         "frontmatter exceeds maximum size of {MAX_FRONTMATTER_BYTES} bytes"
     );
     ensure!(!raw.contains('\0'), "frontmatter contains NUL byte");
-    validate_no_ambiguous_line_breaks(raw)?;
+    validate_no_ambiguous_chars(raw)?;
 
     let mut line_count = 0usize;
     let mut flow_depth = 0usize;
@@ -81,13 +101,16 @@ pub fn validate_frontmatter_yaml(raw: &str) -> anyhow::Result<()> {
             "frontmatter exceeds maximum of {MAX_FRONTMATTER_LINES} lines"
         );
 
-        let trimmed = line.trim();
         ensure!(
-            trimmed != "---" && trimmed != "...",
+            !is_yaml_document_marker(line),
             "frontmatter must not contain YAML document markers"
         );
+        ensure!(
+            !line.starts_with('%'),
+            "frontmatter must not contain YAML directives"
+        );
 
-        let indent = line.chars().take_while(|c| *c == ' ' || *c == '\t').count();
+        let indent = line.chars().take_while(|c| is_yaml_whitespace(*c)).count();
         ensure!(
             indent <= MAX_YAML_INDENT,
             "frontmatter indentation exceeds maximum of {MAX_YAML_INDENT} characters"
@@ -124,9 +147,10 @@ pub fn validate_frontmatter_yaml(raw: &str) -> anyhow::Result<()> {
                 continue;
             }
 
-            let next_is_sep = chars
-                .peek()
-                .is_none_or(|c| c.is_whitespace() || matches!(c, ',' | ']' | '}'));
+            let next_is_sep = chars.peek().is_none_or(|c| {
+                is_yaml_whitespace(*c)
+                    || (flow_depth > 0 && matches!(c, ',' | ']' | '}'))
+            });
 
             match ch {
                 '\'' if at_node_start => {
@@ -137,7 +161,7 @@ pub fn validate_frontmatter_yaml(raw: &str) -> anyhow::Result<()> {
                     in_double = true;
                     at_node_start = false;
                 }
-                '#' if prev.is_none_or(char::is_whitespace) => break,
+                '#' if prev.is_none_or(is_yaml_whitespace) => break,
                 '&' | '*' if is_yaml_indicator_boundary(prev) => {
                     anyhow::bail!(
                         "YAML anchors and aliases are not allowed in frontmatter"
@@ -156,7 +180,7 @@ pub fn validate_frontmatter_yaml(raw: &str) -> anyhow::Result<()> {
                 {
                     anyhow::bail!("YAML merge keys are not allowed in frontmatter");
                 }
-                '[' | '{' => {
+                '[' | '{' if at_node_start || flow_depth > 0 => {
                     flow_depth += 1;
                     flow_tokens += 1;
                     at_node_start = true;
@@ -169,20 +193,23 @@ pub fn validate_frontmatter_yaml(raw: &str) -> anyhow::Result<()> {
                         "frontmatter exceeds maximum YAML flow collection count"
                     );
                 }
-                ']' | '}' => {
-                    flow_depth = flow_depth.saturating_sub(1);
+                ']' | '}' if flow_depth > 0 => {
+                    flow_depth -= 1;
                     at_node_start = false;
                 }
-                ',' => {
+                ',' if flow_depth > 0 => {
                     at_node_start = true;
                 }
                 ':' if next_is_sep => {
                     at_node_start = true;
                 }
-                '-' | '?' if at_node_start && next_is_sep => {
+                '-' if flow_depth == 0 && at_node_start && next_is_sep => {
                     at_node_start = true;
                 }
-                c if c.is_whitespace() => {}
+                '?' if at_node_start && next_is_sep => {
+                    at_node_start = true;
+                }
+                c if is_yaml_whitespace(c) => {}
                 _ => {
                     at_node_start = false;
                 }
@@ -195,6 +222,8 @@ pub fn validate_frontmatter_yaml(raw: &str) -> anyhow::Result<()> {
             "multiline or unterminated quoted strings are not allowed in frontmatter"
         );
     }
+
+    ensure!(flow_depth == 0, "unclosed YAML flow collection in frontmatter");
 
     Ok(())
 }
@@ -332,6 +361,26 @@ mod tests {
             // Block scalars must be rejected.
             "course: |\n  Rust",
             "course: >\n  Rust",
+            // Non-ASCII whitespace must not spoof a YAML comment before anchors/nesting.
+            "a\u{00A0}#: &a [\"x\", \"x\"]",
+            "\u{3000}#: [[[[[1]]]]]",
+            // Block-context commas and mid-scalar brackets/braces must not enter quoted mode.
+            "foo, 'bar: &a [\"x\", \"x\"] # '",
+            "foo, \"bar: [[[[[1]]]]] # \"",
+            "a['b: &a [\"x\", \"x\"] # '",
+            "a{'b: &a [\"x\", \"x\"] # '",
+            // Flow-context dash must not desync quote mode.
+            "[- 'a: &a [\"x\", \"x\"] # ']",
+            // Leading UTF-8 BOM must not mask anchors, aliases, tags, or merge keys.
+            "\u{FEFF}&a [\"x\", \"x\"]",
+            "\u{FEFF}<<: { minutes: 5 }",
+            "\u{FEFF}!!str foo",
+            // Document markers with trailing comments, directives, and unclosed flows.
+            "--- # comment\ncourse: Rust",
+            "... # comment",
+            "%YAML 1.2",
+            "%TAG !e! tag:example.com,2000:",
+            "course: [1, 2",
         ] {
             assert!(
                 validate_frontmatter_yaml(bad).is_err(),
@@ -339,12 +388,12 @@ mod tests {
             );
         }
 
-        // Plain scalars containing apostrophes and CRLF line endings remain valid.
+        // Plain scalars containing apostrophes, commas, brackets, and CRLF remain valid.
         let chapter = chapter_with(
-            "---\r\ncourse: Don't panic\r\nsession: \"Rust & Safety\"\r\nminutes: 5\r\n---\r\n# Slide\r\n",
+            "---\r\ncourse: Don't panic, Rust [2024]\r\nsession: \"Rust & Safety\"\r\nminutes: 5\r\n---\r\n# Slide\r\n",
         );
         let (fm, _) = split_frontmatter(&chapter).unwrap();
-        assert_eq!(fm.course.as_deref(), Some("Don't panic"));
+        assert_eq!(fm.course.as_deref(), Some("Don't panic, Rust [2024]"));
         assert_eq!(fm.session.as_deref(), Some("Rust & Safety"));
         assert_eq!(fm.minutes, Some(5));
     }

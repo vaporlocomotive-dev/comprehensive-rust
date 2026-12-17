@@ -30,9 +30,15 @@ check-redirects.py <root directory of the repository> <commit to compare (e.g. o
 """
 
 import os
+import re
 import stat
 import subprocess
 import sys
+
+try:
+    import tomllib
+except ImportError:
+    tomllib = None
 
 # NOTE: Update INVALID_FILE_EXTENSION_ERROR if ALLOWED_REDIRECT_EXTENSIONS is modified
 ALLOWED_REDIRECT_EXTENSIONS = [".html", ""]
@@ -148,6 +154,364 @@ def html_redirect_target_to_md(redirect_source, redirect_target):
     return candidate
 
 
+def strip_toml_comment(line):
+    in_basic = False
+    in_literal = False
+    escaped = False
+    for idx, ch in enumerate(line):
+        if in_basic:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_basic = False
+        elif in_literal:
+            if ch == "'":
+                in_literal = False
+        elif ch == '"':
+            in_basic = True
+        elif ch == "'":
+            in_literal = True
+        elif ch == "#":
+            return line[:idx]
+    return line
+
+
+def parse_toml_string(text, start=0):
+    if start >= len(text):
+        raise ValueError("Expected TOML string")
+    quote = text[start]
+    if quote == "'":
+        if text.startswith("'''", start):
+            raise ValueError("Multiline literal strings are not supported here")
+        end = text.find("'", start + 1)
+        if end == -1:
+            raise ValueError("Unterminated literal string")
+        return text[start + 1:end], end + 1
+    if quote == '"':
+        if text.startswith('"""', start):
+            raise ValueError("Multiline basic strings are not supported here")
+        out = []
+        idx = start + 1
+        while idx < len(text):
+            ch = text[idx]
+            if ch == '"':
+                return "".join(out), idx + 1
+            if ch == "\\":
+                idx += 1
+                if idx >= len(text):
+                    raise ValueError("Unterminated escape sequence")
+                esc = text[idx]
+                simple = {
+                    "b": "\b",
+                    "t": "\t",
+                    "n": "\n",
+                    "f": "\f",
+                    "r": "\r",
+                    '"': '"',
+                    "\\": "\\",
+                }
+                if esc in simple:
+                    out.append(simple[esc])
+                    idx += 1
+                elif esc in ("u", "U"):
+                    width = 4 if esc == "u" else 8
+                    hex_digits = text[idx + 1:idx + 1 + width]
+                    if len(hex_digits) != width or not re.fullmatch(
+                        r"[0-9A-Fa-f]+", hex_digits
+                    ):
+                        raise ValueError("Invalid Unicode escape")
+                    codepoint = int(hex_digits, 16)
+                    if codepoint > 0x10FFFF or 0xD800 <= codepoint <= 0xDFFF:
+                        raise ValueError("Invalid Unicode scalar value")
+                    out.append(chr(codepoint))
+                    idx += 1 + width
+                else:
+                    raise ValueError(f"Unsupported escape sequence \\{esc}")
+            else:
+                out.append(ch)
+                idx += 1
+        raise ValueError("Unterminated basic string")
+    raise ValueError("Expected quoted TOML string")
+
+
+def parse_toml_key_path(text):
+    keys = []
+    idx = 0
+    n = len(text)
+    while True:
+        while idx < n and text[idx] in " \t":
+            idx += 1
+        if idx >= n:
+            raise ValueError(f"Empty TOML key segment in {text!r}")
+        if text[idx] in ('"', "'"):
+            key, idx = parse_toml_string(text, idx)
+            keys.append(key)
+        else:
+            start = idx
+            while idx < n and re.match(r"[A-Za-z0-9_-]", text[idx]):
+                idx += 1
+            if idx == start:
+                raise ValueError(f"Invalid TOML bare key in {text!r}")
+            keys.append(text[start:idx])
+        while idx < n and text[idx] in " \t":
+            idx += 1
+        if idx == n:
+            return keys
+        if text[idx] == ".":
+            idx += 1
+        else:
+            raise ValueError(f"Unexpected character in TOML key {text!r}")
+
+
+def split_unquoted_first(text, delimiter):
+    in_basic = False
+    in_literal = False
+    escaped = False
+    for idx, ch in enumerate(text):
+        if in_basic:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_basic = False
+        elif in_literal:
+            if ch == "'":
+                in_literal = False
+        elif ch == '"':
+            in_basic = True
+        elif ch == "'":
+            in_literal = True
+        elif ch == delimiter:
+            return text[:idx], text[idx + 1:]
+    return None
+
+
+def split_top_level_commas(text):
+    items = []
+    start = 0
+    in_basic = False
+    in_literal = False
+    escaped = False
+    depth = 0
+    for idx, ch in enumerate(text):
+        if in_basic:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_basic = False
+        elif in_literal:
+            if ch == "'":
+                in_literal = False
+        elif ch == '"':
+            in_basic = True
+        elif ch == "'":
+            in_literal = True
+        elif ch in "[{":
+            depth += 1
+        elif ch in "]}":
+            depth -= 1
+            if depth < 0:
+                raise ValueError("Unbalanced closing delimiter in inline table")
+        elif ch == "," and depth == 0:
+            items.append(text[start:idx])
+            start = idx + 1
+    if in_basic or in_literal or depth != 0:
+        raise ValueError("Unterminated inline table")
+    tail = text[start:]
+    if tail.strip():
+        items.append(tail)
+    return items
+
+
+def parse_toml_string_exact(text):
+    stripped = text.strip()
+    value, end = parse_toml_string(stripped, 0)
+    if stripped[end:].strip():
+        raise ValueError("Unexpected trailing tokens after string value")
+    return value
+
+
+def update_bracket_depth(text, depth):
+    in_basic = False
+    in_literal = False
+    escaped = False
+    for ch in text:
+        if in_basic:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_basic = False
+        elif in_literal:
+            if ch == "'":
+                in_literal = False
+        elif ch == '"':
+            in_basic = True
+        elif ch == "'":
+            in_literal = True
+        elif ch == "[":
+            depth += 1
+        elif ch == "]":
+            depth = max(0, depth - 1)
+    return depth
+
+
+def extract_redirects_fallback(toml_text):
+    """Fallback TOML redirect extractor for Python < 3.11."""
+    entries = []
+    invalid_entries = []
+    current_section = []
+    bracket_depth = 0
+
+    for raw_line in toml_text.splitlines():
+        no_comment = strip_toml_comment(raw_line)
+        stripped = no_comment.strip()
+        if not stripped:
+            continue
+
+        if bracket_depth > 0:
+            bracket_depth = update_bracket_depth(stripped, bracket_depth)
+            continue
+
+        if stripped.startswith("["):
+            if stripped.startswith("[[") and stripped.endswith("]]"):
+                header_body = stripped[2:-2].strip()
+            elif stripped.endswith("]"):
+                header_body = stripped[1:-1].strip()
+            else:
+                raise ValueError(f"Malformed TOML table header: {raw_line.strip()}")
+            current_section = parse_toml_key_path(header_body)
+            if (
+                len(current_section) > 3
+                and current_section[:3] == ["output", "html", "redirect"]
+            ):
+                invalid_entries.append(
+                    InvalidRedirectEntry(
+                        raw_line.strip(),
+                        "Nested tables are not allowed under [output.html.redirect]",
+                    )
+                )
+            continue
+
+        split_res = split_unquoted_first(stripped, "=")
+        if split_res is None:
+            if current_section[:3] == ["output", "html", "redirect"]:
+                invalid_entries.append(
+                    InvalidRedirectEntry(raw_line.strip(), 'Only one "=" expected')
+                )
+            continue
+
+        lhs, rhs = split_res
+        rhs_stripped = rhs.strip()
+        key_path = current_section + parse_toml_key_path(lhs.strip())
+
+        if key_path == ["output", "html", "redirect"]:
+            if not (rhs_stripped.startswith("{") and rhs_stripped.endswith("}")):
+                invalid_entries.append(
+                    InvalidRedirectEntry(
+                        raw_line.strip(),
+                        "[output.html.redirect] must be a table of string pairs",
+                    )
+                )
+                continue
+            inner = rhs_stripped[1:-1].strip()
+            if not inner:
+                continue
+            for item in split_top_level_commas(inner):
+                item_split = split_unquoted_first(item.strip(), "=")
+                if item_split is None:
+                    invalid_entries.append(
+                        InvalidRedirectEntry(item.strip(), 'Only one "=" expected')
+                    )
+                    continue
+                sub_lhs, sub_rhs = item_split
+                sub_keys = parse_toml_key_path(sub_lhs.strip())
+                if len(sub_keys) != 1:
+                    invalid_entries.append(
+                        InvalidRedirectEntry(
+                            item.strip(),
+                            "Redirect target must be a string",
+                        )
+                    )
+                    continue
+                try:
+                    target = parse_toml_string_exact(sub_rhs)
+                except ValueError as err:
+                    invalid_entries.append(
+                        InvalidRedirectEntry(item.strip(), str(err))
+                    )
+                    continue
+                entries.append(
+                    (sub_keys[0], target, f'"{sub_keys[0]}" = "{target}"')
+                )
+            continue
+
+        if len(key_path) >= 4 and key_path[:3] == ["output", "html", "redirect"]:
+            if len(key_path) != 4:
+                invalid_entries.append(
+                    InvalidRedirectEntry(
+                        raw_line.strip(),
+                        "Redirect target must be a string",
+                    )
+                )
+                continue
+            try:
+                target = parse_toml_string_exact(rhs_stripped)
+            except ValueError as err:
+                invalid_entries.append(
+                    InvalidRedirectEntry(raw_line.strip(), str(err))
+                )
+                continue
+            entries.append((key_path[3], target, f'"{key_path[3]}" = "{target}"'))
+            continue
+
+        bracket_depth = update_bracket_depth(rhs_stripped, bracket_depth)
+
+    return entries, invalid_entries
+
+
+def extract_redirects_from_toml(toml_text):
+    """Extract all [output.html.redirect] entries from book.toml."""
+    if tomllib is not None:
+        data = tomllib.loads(toml_text)
+        output = data.get("output")
+        if not isinstance(output, dict):
+            return [], []
+        html = output.get("html")
+        if not isinstance(html, dict):
+            return [], []
+        redirect_table = html.get("redirect")
+        if redirect_table is None:
+            return [], []
+        if not isinstance(redirect_table, dict):
+            return [], [
+                InvalidRedirectEntry(
+                    "[output.html.redirect]",
+                    "Redirect configuration must be a table",
+                )
+            ]
+        entries = []
+        invalid_entries = []
+        for source, target in redirect_table.items():
+            if not isinstance(target, str):
+                invalid_entries.append(
+                    InvalidRedirectEntry(
+                        f'"{source}" = {target!r}',
+                        "Redirect target must be a string",
+                    )
+                )
+                continue
+            entries.append((source, target, f'"{source}" = "{target}"'))
+        return entries, invalid_entries
+    return extract_redirects_fallback(toml_text)
+
+
 def read_book_toml_lines(book_toml_path, max_bytes=MAX_BOOK_TOML_BYTES):
     if os.path.islink(book_toml_path):
         raise ValueError(f"Refusing to follow symlinked {book_toml_path}")
@@ -222,67 +586,46 @@ def main():
 
     try:
         lines = read_book_toml_lines(book_toml_path)
+        redirect_entries, invalid_redirect_entries = extract_redirects_from_toml(
+            "".join(lines)
+        )
     except (OSError, ValueError) as e:
         print(f"Error reading {book_toml_path}: {e}")
         sys.exit(1)
 
-    invalid_redirect_entries = []
     redirects = {}
-    in_redirect_section = False
-    for line in lines:
-        line = line.strip()
-        if not line or line.startswith("#"):
+    for redirect_source, redirect_target, line in redirect_entries:
+        _, redirect_source_extension = os.path.splitext(redirect_source)
+        _, redirect_target_extension = os.path.splitext(redirect_target)
+
+        if (redirect_source_extension not in ALLOWED_REDIRECT_EXTENSIONS
+                or redirect_target_extension
+                not in ALLOWED_REDIRECT_EXTENSIONS):
+            invalid_redirect_entries.append(
+                InvalidRedirectEntry(
+                    line,
+                    INVALID_FILE_EXTENSION_ERROR,
+                ))
             continue
 
-        if line.startswith("[") and line.endswith("]"):
-            if line == "[output.html.redirect]":
-                in_redirect_section = True
-            else:
-                in_redirect_section = False
+        redirect_target_md = html_redirect_target_to_md(
+            redirect_source, redirect_target)
+        if redirect_target_md is None:
+            invalid_redirect_entries.append(
+                InvalidRedirectEntry(
+                    line,
+                    f"{redirect_source} -> {redirect_target}: redirect escapes src/",
+                ))
+            continue
+        if not os.path.exists(redirect_target_md):
+            invalid_redirect_entries.append(
+                InvalidRedirectEntry(
+                    line,
+                    f"{redirect_source} -> {redirect_target}: could not find {redirect_target_md}"
+                ))
             continue
 
-        if in_redirect_section:
-            # Entry looks like "old.html" = "new.html" or "old.html" = "/new"
-            parts = line.split("=")
-            if len(parts) != 2:
-                invalid_redirect_entries.append(
-                    InvalidRedirectEntry(line, 'Only one "=" expected'))
-                continue
-
-            redirect_source = parts[0].strip().strip("\"'")
-            redirect_target = parts[1].strip().strip("\"'")
-
-            _, redirect_source_extension = os.path.splitext(redirect_source)
-            _, redirect_target_extension = os.path.splitext(redirect_target)
-
-            if (redirect_source_extension not in ALLOWED_REDIRECT_EXTENSIONS
-                    or redirect_target_extension
-                    not in ALLOWED_REDIRECT_EXTENSIONS):
-                invalid_redirect_entries.append(
-                    InvalidRedirectEntry(
-                        line,
-                        INVALID_FILE_EXTENSION_ERROR,
-                    ))
-                continue
-
-            redirect_target_md = html_redirect_target_to_md(
-                redirect_source, redirect_target)
-            if redirect_target_md is None:
-                invalid_redirect_entries.append(
-                    InvalidRedirectEntry(
-                        line,
-                        f"{redirect_source} -> {redirect_target}: redirect escapes src/",
-                    ))
-                continue
-            if not os.path.exists(redirect_target_md):
-                invalid_redirect_entries.append(
-                    InvalidRedirectEntry(
-                        line,
-                        f"{redirect_source} -> {redirect_target}: could not find {redirect_target_md}"
-                    ))
-                continue
-
-            redirects[redirect_source] = redirect_target
+        redirects[redirect_source] = redirect_target
 
     missing_redirects = []
     for md_file in deleted_files:

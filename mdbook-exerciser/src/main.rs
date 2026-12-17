@@ -39,8 +39,9 @@ fn resolve_output_directory(
     ensure!(
         !configured.is_empty()
             && !configured.contains('\0')
+            && !configured.contains('\\')
+            && !configured.contains(':')
             && !configured.ends_with('/')
-            && !configured.ends_with('\\')
             && rel.components().all(|c| matches!(c, Component::Normal(_))),
         "Invalid output directory: {:?}",
         configured
@@ -131,16 +132,23 @@ fn chapter_output_dir(
     let stem = chapter_path
         .file_stem()
         .with_context(|| format!("Chapter {:?} has no file stem", chapter_path))?;
-    let mut components = Path::new(stem).components();
+    let stem_str = stem.to_str().with_context(|| {
+        format!("Chapter output directory name is not valid UTF-8: {:?}", stem)
+    })?;
+    let mut components = Path::new(stem_str).components();
     ensure!(
-        matches!(
-            (components.next(), components.next()),
-            (Some(Component::Normal(_)), None)
-        ),
+        !stem_str.contains('\0')
+            && !stem_str.contains('\\')
+            && !stem_str.contains('/')
+            && !stem_str.contains(':')
+            && matches!(
+                (components.next(), components.next()),
+                (Some(Component::Normal(_)), None)
+            ),
         "Invalid chapter output directory name: {:?}",
         stem
     );
-    Ok(output_directory.join(stem))
+    Ok(output_directory.join(stem_str))
 }
 
 fn process_all(book: &Book, output_directory: &Path) -> anyhow::Result<()> {
@@ -176,7 +184,16 @@ mod tests {
     #[test]
     fn rejects_traversal_chapter_stems() {
         let root = Path::new("exercises");
-        for bad in ["...md", "dir/...md", "..md", "..", "."] {
+        for bad in [
+            "...md",
+            "dir/...md",
+            "..md",
+            "..",
+            ".",
+            r"..\escape.md",
+            r"dir/..\escape.md",
+            "C:escape.md",
+        ] {
             assert!(
                 chapter_output_dir(root, Path::new(bad)).is_err(),
                 "expected {bad:?} to be rejected"
@@ -196,7 +213,17 @@ mod tests {
             resolve_output_directory(&base, "comprehensive-rust-exercises").unwrap(),
             base_canon.join("comprehensive-rust-exercises")
         );
-        for bad in ["", ".", "..", "../escape", "/tmp/evil", "sub/.."] {
+        for bad in [
+            "",
+            ".",
+            "..",
+            "../escape",
+            "/tmp/evil",
+            "sub/..",
+            r"..\escape",
+            r"sub\..\escape",
+            "C:escape",
+        ] {
             assert!(
                 resolve_output_directory(&base, bad).is_err(),
                 "expected {bad:?} to be rejected"

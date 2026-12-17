@@ -53,6 +53,8 @@ POT_CREATION_DATE_ADD_RE = re.compile(
 )
 MSGID_START_RE = re.compile(r"^msgid(?:_plural)?(?:[ \t]|$)")
 EMPTY_MSGID_RE = re.compile(r'^msgid[ \t]+""[ \t]*\r?$')
+EMPTY_QUOTED_LINE_RE = re.compile(r'^""[ \t]*\r?$')
+HEADER_MSGSTR_RE = re.compile(r'^msgstr[ \t]+"')
 MSGSTR_START_RE = re.compile(r"^msgstr(?:\[\d+\])?(?:[ \t]|$)")
 MSGCTXT_START_RE = re.compile(r"^msgctxt(?:[ \t]|$)")
 
@@ -119,10 +121,31 @@ def read_po_lines_bounded(path, max_bytes=MAX_PO_FILE_BYTES):
 
 def find_header_end_line(po_lines):
     """Return the last 1-based line number belonging to the PO header block."""
+    state = "before_header"
+    header_msgid_line = None
     for idx, line in enumerate(po_lines, start=1):
         stripped = line.lstrip(" \t")
-        if MSGID_START_RE.match(stripped) and not EMPTY_MSGID_RE.match(stripped):
+        if state == "before_header":
+            if EMPTY_MSGID_RE.match(stripped):
+                state = "in_header_msgid"
+                header_msgid_line = idx
+            elif MSGID_START_RE.match(stripped) or MSGCTXT_START_RE.match(
+                stripped
+            ):
+                return idx - 1
+        elif state == "in_header_msgid":
+            if HEADER_MSGSTR_RE.match(stripped):
+                state = "in_header_msgstr"
+            elif EMPTY_QUOTED_LINE_RE.match(stripped):
+                continue
+            else:
+                return header_msgid_line - 1
+        else:
+            if stripped.startswith('"'):
+                continue
             return idx - 1
+    if state == "in_header_msgid":
+        return header_msgid_line - 1
     return len(po_lines)
 
 

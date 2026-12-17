@@ -51,6 +51,7 @@ pub fn process(output_directory: &Path, input_contents: &str) -> anyhow::Result<
                         !filename.is_empty()
                             && !filename.contains('\0')
                             && !filename.contains('\\')
+                            && !filename.contains(':')
                             && !filename.ends_with('/')
                             && Path::new(filename)
                                 .components()
@@ -120,6 +121,8 @@ mod tests {
             "dir\\",
             r"..\outside.rs",
             r"dir\..\outside.rs",
+            "C:outside.rs",
+            "nested/file.rs:stream",
         ] {
             let input = format!("<!-- File {filename} -->\n\n```text\nhello\n```\n");
             assert!(process(&root, &input).is_err());
