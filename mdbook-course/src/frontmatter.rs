@@ -93,6 +93,8 @@ pub fn validate_frontmatter_yaml(raw: &str) -> anyhow::Result<()> {
     let mut line_count = 0usize;
     let mut flow_depth = 0usize;
     let mut flow_tokens = 0usize;
+    let mut block_tokens = 0usize;
+    let mut after_json_node = false;
 
     for line in raw.lines() {
         line_count += 1;
@@ -120,6 +122,7 @@ pub fn validate_frontmatter_yaml(raw: &str) -> anyhow::Result<()> {
         let mut in_double = false;
         let mut escaped = false;
         let mut at_node_start = true;
+        let mut line_block_depth = 0usize;
         let mut prev: Option<char> = None;
         let mut chars = line.chars().peekable();
 
@@ -130,6 +133,7 @@ pub fn validate_frontmatter_yaml(raw: &str) -> anyhow::Result<()> {
                         chars.next();
                     } else {
                         in_single = false;
+                        after_json_node = true;
                     }
                 }
                 prev = Some(ch);
@@ -142,6 +146,7 @@ pub fn validate_frontmatter_yaml(raw: &str) -> anyhow::Result<()> {
                     escaped = true;
                 } else if ch == '"' {
                     in_double = false;
+                    after_json_node = true;
                 }
                 prev = Some(ch);
                 continue;
@@ -156,10 +161,12 @@ pub fn validate_frontmatter_yaml(raw: &str) -> anyhow::Result<()> {
                 '\'' if at_node_start => {
                     in_single = true;
                     at_node_start = false;
+                    after_json_node = false;
                 }
                 '"' if at_node_start => {
                     in_double = true;
                     at_node_start = false;
+                    after_json_node = false;
                 }
                 '#' if prev.is_none_or(is_yaml_whitespace) => break,
                 '&' | '*' if is_yaml_indicator_boundary(prev) => {
@@ -184,8 +191,9 @@ pub fn validate_frontmatter_yaml(raw: &str) -> anyhow::Result<()> {
                     flow_depth += 1;
                     flow_tokens += 1;
                     at_node_start = true;
+                    after_json_node = false;
                     ensure!(
-                        flow_depth <= MAX_YAML_FLOW_DEPTH,
+                        flow_depth + line_block_depth <= MAX_YAML_FLOW_DEPTH,
                         "frontmatter YAML nesting exceeds maximum depth of {MAX_YAML_FLOW_DEPTH}"
                     );
                     ensure!(
@@ -196,22 +204,48 @@ pub fn validate_frontmatter_yaml(raw: &str) -> anyhow::Result<()> {
                 ']' | '}' if flow_depth > 0 => {
                     flow_depth -= 1;
                     at_node_start = false;
+                    after_json_node = true;
                 }
                 ',' if flow_depth > 0 => {
                     at_node_start = true;
+                    after_json_node = false;
                 }
-                ':' if next_is_sep => {
+                ':' if next_is_sep || after_json_node => {
                     at_node_start = true;
+                    after_json_node = false;
                 }
                 '-' if flow_depth == 0 && at_node_start && next_is_sep => {
+                    line_block_depth += 1;
+                    block_tokens += 1;
                     at_node_start = true;
+                    after_json_node = false;
+                    ensure!(
+                        flow_depth + line_block_depth <= MAX_YAML_FLOW_DEPTH,
+                        "frontmatter YAML nesting exceeds maximum depth of {MAX_YAML_FLOW_DEPTH}"
+                    );
+                    ensure!(
+                        block_tokens <= MAX_YAML_FLOW_TOKENS,
+                        "frontmatter exceeds maximum YAML block collection count"
+                    );
                 }
                 '?' if at_node_start && next_is_sep => {
+                    line_block_depth += 1;
+                    block_tokens += 1;
                     at_node_start = true;
+                    after_json_node = false;
+                    ensure!(
+                        flow_depth + line_block_depth <= MAX_YAML_FLOW_DEPTH,
+                        "frontmatter YAML nesting exceeds maximum depth of {MAX_YAML_FLOW_DEPTH}"
+                    );
+                    ensure!(
+                        block_tokens <= MAX_YAML_FLOW_TOKENS,
+                        "frontmatter exceeds maximum YAML block collection count"
+                    );
                 }
                 c if is_yaml_whitespace(c) => {}
                 _ => {
                     at_node_start = false;
+                    after_json_node = false;
                 }
             }
             prev = Some(ch);
@@ -381,6 +415,21 @@ mod tests {
             "%YAML 1.2",
             "%TAG !e! tag:example.com,2000:",
             "course: [1, 2",
+            // JSON-like unspaced colons after quoted scalars or flow collections must
+            // not bypass flow nesting, unclosed-flow, or block-scalar checks.
+            "\"a\":[[[[[1]]]]]",
+            "'a':[[[[[1]]]]]",
+            "[]:[[[[[1]]]]]",
+            "{}:[[[[[1]]]]]",
+            "\"a\" :[[[[[1]]]]]",
+            "\"a\"\n:[[[[[1]]]]]",
+            "\"a\":|\n  Rust",
+            "'a':>\n  Rust",
+            "\"a\":[1, 2",
+            // Single-line and combined block collection nesting must be bounded.
+            "- - - - - 1",
+            "? ? ? ? ? 1",
+            "- - - [[1]]",
         ] {
             assert!(
                 validate_frontmatter_yaml(bad).is_err(),
@@ -396,5 +445,13 @@ mod tests {
         assert_eq!(fm.course.as_deref(), Some("Don't panic, Rust [2024]"));
         assert_eq!(fm.session.as_deref(), Some("Rust & Safety"));
         assert_eq!(fm.minutes, Some(5));
+
+        // JSON-style flow mappings with unspaced colons remain valid when safe.
+        let json_chapter = chapter_with(
+            "---\n{\"course\":\"Rust & Safety\",\"minutes\":5}\n---\n# Slide\n",
+        );
+        let (json_fm, _) = split_frontmatter(&json_chapter).unwrap();
+        assert_eq!(json_fm.course.as_deref(), Some("Rust & Safety"));
+        assert_eq!(json_fm.minutes, Some(5));
     }
 }

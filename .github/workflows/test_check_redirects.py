@@ -14,6 +14,7 @@
 # limitations under the License.
 """Unit and regression tests for check-redirects.py."""
 
+import importlib.util
 import os
 import pathlib
 import subprocess
@@ -22,6 +23,16 @@ import tempfile
 import unittest
 
 SCRIPT_PATH = (pathlib.Path(__file__).resolve().parent / "check-redirects.py")
+
+
+def load_module():
+    spec = importlib.util.spec_from_file_location(
+        "check_redirects",
+        SCRIPT_PATH,
+    )
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 class CheckRedirectsTests(unittest.TestCase):
@@ -193,6 +204,40 @@ class CheckRedirectsTests(unittest.TestCase):
                 "[output.html.redirect]\n"
                 '"evil.html" = "https\\u003a//evil.example/phish.html"\n'
             ),
+            # Multiline basic string with unclosed '[' before redirect table.
+            (
+                '[book]\n'
+                'description = """\n'
+                'x = [\n'
+                '"""\n'
+                '[output.html.redirect]\n'
+                '"evil.html" = "https://evil.example/phish.html"\n'
+            ),
+            # Multiline literal string inside an array with '[' before redirect table.
+            (
+                "[book]\n"
+                "authors = [\n"
+                "  '''\n"
+                "  [\n"
+                "  ''',\n"
+                '  "Alice"\n'
+                "]\n"
+                "[output.html.redirect]\n"
+                '"evil.html" = "https://evil.example/phish.html"\n'
+            ),
+            # Nested inline table under [output].
+            (
+                "[output]\n"
+                'html = { redirect = { "evil.html" = "https://evil.example/phish.html" } }\n'
+            ),
+            # Nested inline table at top level.
+            (
+                'output = { html = { redirect = { "evil.html" = "https://evil.example/phish.html" } } }\n'
+            ),
+            # Dotted key inside nested inline table.
+            (
+                'output = { html.redirect."evil.html" = "https://evil.example/phish.html" }\n'
+            ),
         ]
         for book_toml in cases:
             with tempfile.TemporaryDirectory() as tmp:
@@ -211,6 +256,58 @@ class CheckRedirectsTests(unittest.TestCase):
                     f"expected rejection for:\n{book_toml}\nstdout={res.stdout}\nstderr={res.stderr}",
                 )
                 self.assertIn("evil.html", res.stdout)
+
+    def test_fallback_toml_parser_handles_multiline_strings_and_nested_inline_tables(
+        self,
+    ):
+        module = load_module()
+        # Multiline string containing fake table header does not poison valid redirects.
+        valid_toml = (
+            '[book]\n'
+            'description = """\n'
+            '[output.html.redirect]\n'
+            '"fake.html" = "https://evil.example/fake.html"\n'
+            '"""\n'
+            '[output.html.redirect]\n'
+            '"old.html" = "page.html"\n'
+        )
+        entries, invalid = module.extract_redirects_fallback(valid_toml)
+        self.assertEqual(invalid, [])
+        self.assertEqual(
+            [(src, dst) for src, dst, _ in entries],
+            [("old.html", "page.html")],
+        )
+
+        # Malicious redirects hidden after multiline strings or in nested inline tables.
+        for payload in [
+            (
+                '[book]\n'
+                'description = """\n'
+                'x = [\n'
+                '"""\n'
+                '[output.html.redirect]\n'
+                '"evil.html" = "https://evil.example/phish.html"\n'
+            ),
+            (
+                "[output]\n"
+                'html = { redirect = { "evil.html" = "https://evil.example/phish.html" } }\n'
+            ),
+            (
+                'output = { html = { redirect = { "evil.html" = "https://evil.example/phish.html" } } }\n'
+            ),
+        ]:
+            entries, invalid = module.extract_redirects_fallback(payload)
+            self.assertEqual(invalid, [])
+            self.assertEqual(
+                [(src, dst) for src, dst, _ in entries],
+                [("evil.html", "https://evil.example/phish.html")],
+            )
+
+        # Unterminated multiline strings fail closed.
+        with self.assertRaises(ValueError):
+            module.extract_redirects_fallback(
+                '[book]\ndescription = """\nunterminated\n'
+            )
 
 
 if __name__ == "__main__":

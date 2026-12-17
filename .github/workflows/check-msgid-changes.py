@@ -119,37 +119,54 @@ def read_po_lines_bounded(path, max_bytes=MAX_PO_FILE_BYTES):
     return lines
 
 
-def find_header_end_line(po_lines):
-    """Return the last 1-based line number belonging to the PO header block."""
+def decode_git_output(raw):
+    """Decode raw git stdout without Python universal-newline CR splitting."""
+    if isinstance(raw, bytes):
+        return raw.decode("utf-8", errors="surrogateescape")
+    return raw
+
+
+def find_header_msgstr_range(po_lines):
+    """Return (start_line, end_line) for the PO header msgstr block."""
     state = "before_header"
-    header_msgid_line = None
+    header_msgstr_line = None
     for idx, line in enumerate(po_lines, start=1):
         stripped = line.lstrip(" \t")
         if state == "before_header":
             if EMPTY_MSGID_RE.match(stripped):
                 state = "in_header_msgid"
-                header_msgid_line = idx
             elif MSGID_START_RE.match(stripped) or MSGCTXT_START_RE.match(
                 stripped
             ):
-                return idx - 1
+                return 1, idx - 1
         elif state == "in_header_msgid":
             if HEADER_MSGSTR_RE.match(stripped):
                 state = "in_header_msgstr"
+                header_msgstr_line = idx
             elif EMPTY_QUOTED_LINE_RE.match(stripped):
                 continue
             else:
-                return header_msgid_line - 1
+                return 1, 0
         else:
             if stripped.startswith('"'):
                 continue
-            return idx - 1
+            return header_msgstr_line, idx - 1
     if state == "in_header_msgid":
-        return header_msgid_line - 1
-    return len(po_lines)
+        return 1, 0
+    if state == "in_header_msgstr":
+        return header_msgstr_line, len(po_lines)
+    return 1, len(po_lines)
 
 
-def has_header_pot_creation_date_change(diff_stdout, header_end_line):
+def find_header_end_line(po_lines):
+    """Return the last 1-based line number belonging to the PO header block."""
+    _, end_line = find_header_msgstr_range(po_lines)
+    return end_line
+
+
+def has_header_pot_creation_date_change(
+    diff_stdout, header_end_line, header_start_line=1
+):
     """Return True only if POT-Creation-Date changed inside the PO header block."""
     new_line = None
     for raw_line in io.StringIO(diff_stdout, newline="\n"):
@@ -163,7 +180,10 @@ def has_header_pot_creation_date_change(diff_stdout, header_end_line):
         if line.startswith("+++ ") or line.startswith("--- "):
             continue
         if line.startswith("+"):
-            if new_line <= header_end_line and POT_CREATION_DATE_ADD_RE.match(line):
+            if (
+                header_start_line <= new_line <= header_end_line
+                and POT_CREATION_DATE_ADD_RE.match(line)
+            ):
                 return True
             new_line += 1
         elif line.startswith("-"):
@@ -197,7 +217,7 @@ def main():
             print(f"Error inspecting {filename}: {err}")
             return 1
 
-        header_end_line = find_header_end_line(po_lines)
+        header_start_line, header_end_line = find_header_msgstr_range(po_lines)
 
         # If POT-Creation-Date in the PO header has changed, then we assume
         # that the commit is the result of `msgmerge --update`. It is expected
@@ -208,11 +228,11 @@ def main():
             shell=False,
             check=True,
             stdout=subprocess.PIPE,
-            text=True,
-            errors="surrogateescape",
         )
         if has_header_pot_creation_date_change(
-            diff_content.stdout, header_end_line
+            decode_git_output(diff_content.stdout),
+            header_end_line,
+            header_start_line=header_start_line,
         ):
             print(
                 f"Assuming {filename} was changed automatically, skipping msgid check"
@@ -224,12 +244,12 @@ def main():
             shell=False,
             check=True,
             stdout=subprocess.PIPE,
-            text=True,
-            errors="surrogateescape",
         )
         changed_lines = {
             i + 1
-            for i, line in enumerate(io.StringIO(blame.stdout, newline="\n"))
+            for i, line in enumerate(
+                io.StringIO(decode_git_output(blame.stdout), newline="\n")
+            )
             if line.startswith("00000000")
         }
 

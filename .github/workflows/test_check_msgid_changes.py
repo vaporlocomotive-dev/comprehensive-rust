@@ -342,6 +342,93 @@ class CheckMsgidChangesTests(unittest.TestCase):
             0,
         )
 
+    def test_detects_msgid_change_despite_bare_cr_in_blame_and_diff(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = pathlib.Path(tmp)
+            self.init_repo(tmp)
+            po_file = tmp_path / "ko.po"
+            po_file.write_bytes(
+                b'msgid ""\n'
+                b'msgstr ""\n'
+                b'"POT-Creation-Date: 2026-01-01\\n"\n\n'
+                b'# note\rcont\n'
+                b'msgid "orig"\n'
+                b'msgstr "val"\n',
+            )
+            self.run_git(tmp, "add", "--", "ko.po")
+            self.run_git(tmp, "commit", "-m", "initial")
+
+            # Bare CR before a modified msgid must not shift git blame lines.
+            po_file.write_bytes(
+                b'msgid ""\n'
+                b'msgstr ""\n'
+                b'"POT-Creation-Date: 2026-01-01\\n"\n\n'
+                b'# note\rcont\n'
+                b'msgid "tampered"\n'
+                b'msgstr "val"\n',
+            )
+            res = self.run_script(tmp)
+            self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
+            self.assertIn("Changed msgid in file ko.po:6", res.stdout)
+
+            # Bare CR inside a modified header comment must not split into a
+            # forged +"POT-Creation-Date:..." diff line.
+            po_file.write_bytes(
+                b'# comment\n'
+                b'msgid ""\n'
+                b'msgstr ""\n'
+                b'"POT-Creation-Date: 2026-01-01\\n"\n\n'
+                b'msgid "orig"\n'
+                b'msgstr "val"\n',
+            )
+            self.run_git(tmp, "add", "--", "ko.po")
+            self.run_git(tmp, "commit", "-m", "reset")
+
+            po_file.write_bytes(
+                b'# comment\r+"POT-Creation-Date: 2026-02-01\\n"\n'
+                b'msgid ""\n'
+                b'msgstr ""\n'
+                b'"POT-Creation-Date: 2026-01-01\\n"\n\n'
+                b'msgid "tampered"\n'
+                b'msgstr "val"\n',
+            )
+            res_diff = self.run_script(tmp)
+            self.assertEqual(
+                res_diff.returncode, 1, res_diff.stdout + res_diff.stderr
+            )
+            self.assertIn("Changed msgid in file ko.po:6", res_diff.stdout)
+
+    def test_rejects_pot_creation_date_spoofing_before_header_msgid(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = pathlib.Path(tmp)
+            self.init_repo(tmp)
+            po_file = tmp_path / "ko.po"
+            po_file.write_text(
+                '# header comment\n'
+                'msgid ""\n'
+                'msgstr ""\n'
+                '"POT-Creation-Date: 2026-01-01\\n"\n\n'
+                'msgid "orig"\n'
+                'msgstr "val"\n',
+                encoding="utf-8",
+            )
+            self.run_git(tmp, "add", "--", "ko.po")
+            self.run_git(tmp, "commit", "-m", "initial")
+
+            po_file.write_text(
+                '# header comment\n'
+                '"POT-Creation-Date: 2026-02-01\\n"\n'
+                'msgid ""\n'
+                'msgstr ""\n'
+                '"POT-Creation-Date: 2026-01-01\\n"\n\n'
+                'msgid "tampered"\n'
+                'msgstr "val"\n',
+                encoding="utf-8",
+            )
+            res = self.run_script(tmp)
+            self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
+            self.assertIn("Changed msgid in file ko.po:7", res.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

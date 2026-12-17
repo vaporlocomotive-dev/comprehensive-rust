@@ -44,6 +44,7 @@ except ImportError:
 ALLOWED_REDIRECT_EXTENSIONS = [".html", ""]
 INVALID_FILE_EXTENSION_ERROR = f'Invalid file extension. Path must be a directory or a file ending in ".html".'
 MAX_BOOK_TOML_BYTES = 4 * 1024 * 1024
+REDIRECT_SECTION = ["output", "html", "redirect"]
 
 
 class InvalidRedirectEntry:
@@ -152,30 +153,6 @@ def html_redirect_target_to_md(redirect_source, redirect_target):
     if has_symlink_component(candidate, "src"):
         return None
     return candidate
-
-
-def strip_toml_comment(line):
-    in_basic = False
-    in_literal = False
-    escaped = False
-    for idx, ch in enumerate(line):
-        if in_basic:
-            if escaped:
-                escaped = False
-            elif ch == "\\":
-                escaped = True
-            elif ch == '"':
-                in_basic = False
-        elif in_literal:
-            if ch == "'":
-                in_literal = False
-        elif ch == '"':
-            in_basic = True
-        elif ch == "'":
-            in_literal = True
-        elif ch == "#":
-            return line[:idx]
-    return line
 
 
 def parse_toml_string(text, start=0):
@@ -362,15 +339,179 @@ def update_bracket_depth(text, depth):
     return depth
 
 
+def consume_multiline_string_body(line, idx, quote_delim):
+    """Advance past a TOML multiline string body on a single line.
+
+    Returns (next_idx, closed).
+    """
+    quote_char = quote_delim[0]
+    n = len(line)
+    while idx < n:
+        ch = line[idx]
+        if quote_char == '"' and ch == "\\":
+            idx += 2
+            continue
+        if line.startswith(quote_delim, idx):
+            end = idx
+            while end < n and line[end] == quote_char:
+                end += 1
+            if end - idx > 5:
+                raise ValueError("Invalid closing delimiter in multiline string")
+            return end, True
+        idx += 1
+    return n, False
+
+
+def scan_toml_line(line, multiline_quote):
+    """Strip comments and multiline string interiors from a TOML line.
+
+    Returns (code_text, updated_multiline_quote).
+    """
+    out = []
+    idx = 0
+    n = len(line)
+
+    if multiline_quote is not None:
+        idx, closed = consume_multiline_string_body(line, idx, multiline_quote)
+        if not closed:
+            return "", multiline_quote
+        multiline_quote = None
+
+    in_basic = False
+    in_literal = False
+    escaped = False
+    while idx < n:
+        ch = line[idx]
+        if in_basic:
+            out.append(ch)
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_basic = False
+            idx += 1
+        elif in_literal:
+            out.append(ch)
+            if ch == "'":
+                in_literal = False
+            idx += 1
+        elif line.startswith('"""', idx):
+            out.append('"""')
+            idx, closed = consume_multiline_string_body(line, idx + 3, '"""')
+            if closed:
+                out.append('"""')
+            else:
+                multiline_quote = '"""'
+                break
+        elif line.startswith("'''", idx):
+            out.append("'''")
+            idx, closed = consume_multiline_string_body(line, idx + 3, "'''")
+            if closed:
+                out.append("'''")
+            else:
+                multiline_quote = "'''"
+                break
+        elif ch == '"':
+            in_basic = True
+            out.append(ch)
+            idx += 1
+        elif ch == "'":
+            in_literal = True
+            out.append(ch)
+            idx += 1
+        elif ch == "#":
+            break
+        else:
+            out.append(ch)
+            idx += 1
+
+    return "".join(out), multiline_quote
+
+
+def extract_inline_table_redirects(
+    prefix_path, table_text, raw_line, entries, invalid_entries
+):
+    """Recursively extract [output.html.redirect] entries from inline tables."""
+    stripped = table_text.strip()
+    if not stripped.startswith("{"):
+        if prefix_path == REDIRECT_SECTION:
+            invalid_entries.append(
+                InvalidRedirectEntry(
+                    raw_line.strip(),
+                    "[output.html.redirect] must be a table of string pairs",
+                )
+            )
+        return
+    if not stripped.endswith("}"):
+        raise ValueError("Unterminated inline table")
+
+    inner = stripped[1:-1].strip()
+    if not inner:
+        return
+    for item in split_top_level_commas(inner):
+        item_stripped = item.strip()
+        item_split = split_unquoted_first(item_stripped, "=")
+        if item_split is None:
+            if prefix_path[:3] == REDIRECT_SECTION:
+                invalid_entries.append(
+                    InvalidRedirectEntry(item_stripped, 'Only one "=" expected')
+                )
+            continue
+        sub_lhs, sub_rhs = item_split
+        sub_rhs_stripped = sub_rhs.strip()
+        full_path = prefix_path + parse_toml_key_path(sub_lhs.strip())
+        if full_path == REDIRECT_SECTION:
+            extract_inline_table_redirects(
+                full_path,
+                sub_rhs_stripped,
+                item_stripped,
+                entries,
+                invalid_entries,
+            )
+        elif (
+            len(full_path) < len(REDIRECT_SECTION)
+            and REDIRECT_SECTION[:len(full_path)] == full_path
+        ):
+            if sub_rhs_stripped.startswith("{"):
+                extract_inline_table_redirects(
+                    full_path,
+                    sub_rhs_stripped,
+                    item_stripped,
+                    entries,
+                    invalid_entries,
+                )
+        elif full_path[:3] == REDIRECT_SECTION:
+            if len(full_path) != 4:
+                invalid_entries.append(
+                    InvalidRedirectEntry(
+                        item_stripped,
+                        "Redirect target must be a string",
+                    )
+                )
+                continue
+            try:
+                target = parse_toml_string_exact(sub_rhs_stripped)
+            except ValueError as err:
+                invalid_entries.append(
+                    InvalidRedirectEntry(item_stripped, str(err))
+                )
+                continue
+            entries.append(
+                (full_path[3], target, f'"{full_path[3]}" = "{target}"')
+            )
+
+
 def extract_redirects_fallback(toml_text):
     """Fallback TOML redirect extractor for Python < 3.11."""
     entries = []
     invalid_entries = []
     current_section = []
     bracket_depth = 0
+    multiline_quote = None
 
     for raw_line in toml_text.splitlines():
-        no_comment = strip_toml_comment(raw_line)
+        no_comment, multiline_quote = scan_toml_line(raw_line, multiline_quote)
         stripped = no_comment.strip()
         if not stripped:
             continue
@@ -389,7 +530,7 @@ def extract_redirects_fallback(toml_text):
             current_section = parse_toml_key_path(header_body)
             if (
                 len(current_section) > 3
-                and current_section[:3] == ["output", "html", "redirect"]
+                and current_section[:3] == REDIRECT_SECTION
             ):
                 invalid_entries.append(
                     InvalidRedirectEntry(
@@ -401,7 +542,7 @@ def extract_redirects_fallback(toml_text):
 
         split_res = split_unquoted_first(stripped, "=")
         if split_res is None:
-            if current_section[:3] == ["output", "html", "redirect"]:
+            if current_section[:3] == REDIRECT_SECTION:
                 invalid_entries.append(
                     InvalidRedirectEntry(raw_line.strip(), 'Only one "=" expected')
                 )
@@ -411,48 +552,23 @@ def extract_redirects_fallback(toml_text):
         rhs_stripped = rhs.strip()
         key_path = current_section + parse_toml_key_path(lhs.strip())
 
-        if key_path == ["output", "html", "redirect"]:
-            if not (rhs_stripped.startswith("{") and rhs_stripped.endswith("}")):
-                invalid_entries.append(
-                    InvalidRedirectEntry(
-                        raw_line.strip(),
-                        "[output.html.redirect] must be a table of string pairs",
-                    )
-                )
-                continue
-            inner = rhs_stripped[1:-1].strip()
-            if not inner:
-                continue
-            for item in split_top_level_commas(inner):
-                item_split = split_unquoted_first(item.strip(), "=")
-                if item_split is None:
-                    invalid_entries.append(
-                        InvalidRedirectEntry(item.strip(), 'Only one "=" expected')
-                    )
-                    continue
-                sub_lhs, sub_rhs = item_split
-                sub_keys = parse_toml_key_path(sub_lhs.strip())
-                if len(sub_keys) != 1:
-                    invalid_entries.append(
-                        InvalidRedirectEntry(
-                            item.strip(),
-                            "Redirect target must be a string",
-                        )
-                    )
-                    continue
-                try:
-                    target = parse_toml_string_exact(sub_rhs)
-                except ValueError as err:
-                    invalid_entries.append(
-                        InvalidRedirectEntry(item.strip(), str(err))
-                    )
-                    continue
-                entries.append(
-                    (sub_keys[0], target, f'"{sub_keys[0]}" = "{target}"')
-                )
+        if key_path == REDIRECT_SECTION:
+            extract_inline_table_redirects(
+                key_path, rhs_stripped, raw_line, entries, invalid_entries
+            )
             continue
 
-        if len(key_path) >= 4 and key_path[:3] == ["output", "html", "redirect"]:
+        if (
+            len(key_path) < len(REDIRECT_SECTION)
+            and REDIRECT_SECTION[:len(key_path)] == key_path
+            and rhs_stripped.startswith("{")
+        ):
+            extract_inline_table_redirects(
+                key_path, rhs_stripped, raw_line, entries, invalid_entries
+            )
+            continue
+
+        if len(key_path) >= 4 and key_path[:3] == REDIRECT_SECTION:
             if len(key_path) != 4:
                 invalid_entries.append(
                     InvalidRedirectEntry(
@@ -472,6 +588,11 @@ def extract_redirects_fallback(toml_text):
             continue
 
         bracket_depth = update_bracket_depth(rhs_stripped, bracket_depth)
+
+    if multiline_quote is not None:
+        raise ValueError("Unterminated multiline TOML string")
+    if bracket_depth != 0:
+        raise ValueError("Unterminated TOML array")
 
     return entries, invalid_entries
 
