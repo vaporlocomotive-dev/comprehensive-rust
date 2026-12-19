@@ -60,29 +60,52 @@ fn parse_input_bounded(
     mdbook_preprocessor::parse_input(buf.as_slice())
 }
 
-fn preprocess() -> anyhow::Result<()> {
-    let (_, book) = parse_input_bounded(stdin(), MAX_STDIN_JSON_BYTES)?;
-    let (courses, mut book) = Courses::extract_structure(book)?;
-
-    book.for_each_mut(|chapter| {
-        if let BookItem::Chapter(chapter) = chapter {
+fn process_items(
+    items: &mut [BookItem],
+    courses: &Courses,
+    remaining_budget: &mut usize,
+) -> anyhow::Result<()> {
+    for item in items {
+        if let BookItem::Chapter(chapter) = item {
             if let Some((course, session, segment, slide)) =
                 courses.find_slide(chapter)
             {
                 timing_info::insert_timing_info(slide, chapter);
                 replacements::replace(
-                    &courses,
+                    courses,
                     Some(course),
                     Some(session),
                     Some(segment),
                     chapter,
-                );
+                    remaining_budget,
+                )?;
             } else {
                 // Outside of a course, just perform replacements.
-                replacements::replace(&courses, None, None, None, chapter);
+                replacements::replace(
+                    courses,
+                    None,
+                    None,
+                    None,
+                    chapter,
+                    remaining_budget,
+                )?;
             }
+            process_items(&mut chapter.sub_items, courses, remaining_budget)?;
         }
-    });
+    }
+    Ok(())
+}
+
+fn preprocess_book(book: Book, max_expansion_bytes: usize) -> anyhow::Result<Book> {
+    let (courses, mut book) = Courses::extract_structure(book)?;
+    let mut remaining_budget = max_expansion_bytes;
+    process_items(&mut book.items, &courses, &mut remaining_budget)?;
+    Ok(book)
+}
+
+fn preprocess() -> anyhow::Result<()> {
+    let (_, book) = parse_input_bounded(stdin(), MAX_STDIN_JSON_BYTES)?;
+    let book = preprocess_book(book, MAX_STDIN_JSON_BYTES as usize)?;
 
     serde_json::to_writer(stdout(), &book)?;
     Ok(())
@@ -91,6 +114,7 @@ fn preprocess() -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use mdbook_preprocessor::book::Chapter;
 
     #[test]
     fn rejects_oversized_stdin_json() {
@@ -105,5 +129,28 @@ mod tests {
         let (_, book) =
             parse_input_bounded(valid.as_bytes(), valid.len() as u64).unwrap();
         assert!(book.items.is_empty());
+    }
+
+    #[test]
+    fn preprocess_propagates_directive_budget_errors_across_chapters() {
+        let mut book = Book::new();
+        let mut ch1 = Chapter::new(
+            "Intro",
+            "---\ncourse: Rust\nsession: Day 1\nminutes: 10\n---\n{{%course outline}}\n"
+                .into(),
+            "intro.md",
+            vec![],
+        );
+        ch1.sub_items.push(BookItem::Chapter(Chapter::new(
+            "Sub",
+            "---\nminutes: 5\n---\n{{%course outline}}\n".into(),
+            "sub.md",
+            vec![],
+        )));
+        book.items.push(BookItem::Chapter(ch1));
+
+        // First expansion succeeds, second exhausts budget and fails preprocess_book.
+        let err = preprocess_book(book, 120).unwrap_err();
+        assert!(format!("{err:#}").contains("output byte budget"));
     }
 }

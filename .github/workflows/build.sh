@@ -33,7 +33,7 @@ else
         echo "Invalid translation file: $po_file" >&2
         exit 1
     fi
-    pot_creation_date=$(grep --max-count 1 -- '^"POT-Creation-Date:' "$po_file" | sed -E 's/".*: (.*)\\n"/\1/')
+    pot_creation_date=$({ grep --max-count 1 -- '^"POT-Creation-Date:' "$po_file" || true; } | tr -d '\r' | sed -E 's/".*: (.*)\\n"/\1/')
     pot_creation_date=${pot_creation_date:-now}
     if [[ "$pot_creation_date" != "now" && ! "$pot_creation_date" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}([ T][0-9]{2}:[0-9]{2}(:[0-9]{2})?([+-][0-9]{2}:?[0-9]{2}|Z)?)?$ ]]; then
         echo "Invalid POT-Creation-Date in $po_file: $pot_creation_date" >&2

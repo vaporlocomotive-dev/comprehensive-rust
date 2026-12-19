@@ -64,21 +64,25 @@ function isSafeSameOriginUrl(rawUrl) {
         return url.href;
     }
 
-    function fetch_with_timeout(url, options, timeout = 6000) {
-        const controller = typeof AbortController === 'function' ? new AbortController() : null;
+    function fetch_with_timeout(url, options, timeout = 6000, controller = null) {
+        const activeController = controller || (typeof AbortController === 'function' ? new AbortController() : null);
         const fetchOptions = Object.assign(
             {
                 credentials: 'omit',
                 referrerPolicy: 'no-referrer',
             },
             options,
-            controller ? { signal: controller.signal } : {},
+            activeController ? { signal: activeController.signal } : {},
         );
         let timerId;
+        const clearTimer = () => clearTimeout(timerId);
+        if (activeController && activeController.signal) {
+            activeController.signal.addEventListener('abort', clearTimer, { once: true });
+        }
         const timeoutPromise = new Promise((_, reject) => {
             timerId = setTimeout(() => {
-                if (controller) {
-                    controller.abort();
+                if (activeController) {
+                    activeController.abort();
                 }
                 reject(new Error('timeout'));
             }, timeout);
@@ -93,6 +97,9 @@ function isSafeSameOriginUrl(rawUrl) {
             timeoutPromise,
         ]).finally(() => {
             clearTimeout(timerId);
+            if (activeController && activeController.signal) {
+                activeController.signal.removeEventListener('abort', clearTimer);
+            }
         });
     }
 
@@ -179,7 +186,57 @@ function isSafeSameOriginUrl(rawUrl) {
         }
     }
 
+    const active_playground_requests = new WeakMap();
+    const observed_playground_blocks = new WeakSet();
+    const PLAYGROUND_RUN_EVENT = 'mdbook-playground-run';
+
+    function register_playground_cancel_listener(code_block) {
+        if (observed_playground_blocks.has(code_block) ||
+            typeof code_block.addEventListener !== 'function') {
+            return;
+        }
+        observed_playground_blocks.add(code_block);
+        code_block.addEventListener(PLAYGROUND_RUN_EVENT, event => {
+            const current = active_playground_requests.get(code_block);
+            if (!current || (event && event.detail === current.token)) {
+                return;
+            }
+            if (current.controller) {
+                current.controller.abort();
+            }
+            active_playground_requests.set(code_block, {
+                controller: null,
+                seq: current.seq + 1,
+                token: null,
+            });
+        });
+    }
+
     function run_rust_code(code_block) {
+        register_playground_cancel_listener(code_block);
+        const prevRequest = active_playground_requests.get(code_block);
+        const requestSeq = prevRequest ? prevRequest.seq + 1 : 1;
+        if (prevRequest && prevRequest.controller) {
+            prevRequest.controller.abort();
+        }
+        const requestToken = {};
+        const requestController = typeof AbortController === 'function' ? new AbortController() : null;
+        active_playground_requests.set(code_block, {
+            controller: requestController,
+            seq: requestSeq,
+            token: requestToken,
+        });
+        if (typeof CustomEvent === 'function' &&
+            typeof code_block.dispatchEvent === 'function') {
+            code_block.dispatchEvent(new CustomEvent(PLAYGROUND_RUN_EVENT, {
+                detail: requestToken,
+            }));
+        }
+        const isCurrentRequest = () => {
+            const current = active_playground_requests.get(code_block);
+            return Boolean(current && current.seq === requestSeq);
+        };
+
         var result_stderr_block = code_block.querySelector(".result.stderr");
         if (!result_stderr_block) {
             result_stderr_block = document.createElement('code');
@@ -230,6 +287,7 @@ function isSafeSameOriginUrl(rawUrl) {
         }
 
         result_block.textContent = "Running...";
+        result_block.classList.remove("result-no-output");
         // hide stderr block while running
         result_stderr_block.textContent = "";
         result_stderr_block.classList.add("hidden");
@@ -243,9 +301,17 @@ function isSafeSameOriginUrl(rawUrl) {
             method: 'POST',
             mode: 'cors',
             body: JSON.stringify(params)
-        })
-        .then(response => response.json())
+        }, 6000, requestController)
         .then(response => {
+            if (!isCurrentRequest()) {
+                return null;
+            }
+            return response.json();
+        })
+        .then(response => {
+            if (!isCurrentRequest()) {
+                return;
+            }
             if (!response || typeof response !== 'object') {
                 throw new Error('Invalid playground response');
             }
@@ -290,6 +356,9 @@ function isSafeSameOriginUrl(rawUrl) {
             }
         })
         .catch(error => {
+            if (!isCurrentRequest()) {
+                return;
+            }
             const endTime = window.performance.now();
             const message = error && typeof error.message === 'string' ? error.message : String(error);
             if (typeof gtag === 'function') {
@@ -300,6 +369,7 @@ function isSafeSameOriginUrl(rawUrl) {
                 });
             }
             result_block.textContent = "Playground Communication: " + message;
+            result_block.classList.remove("result-no-output");
         });
     }
 

@@ -47,9 +47,9 @@ import sys
 
 MAX_PO_FILE_BYTES = 32 * 1024 * 1024
 
-HUNK_HEADER_RE = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@")
+HUNK_HEADER_RE = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
 POT_CREATION_DATE_ADD_RE = re.compile(
-    r'^\+"POT-Creation-Date:[ \t]*[^"\\\r\n]+\\n"[ \t]*\r?$'
+    r'^\+"POT-Creation-Date:[ \t]*[^ \t"\\\r\n][^"\\\r\n]*\\n"[ \t]*\r?$'
 )
 MSGID_START_RE = re.compile(r"^msgid(?:_plural)?(?:[ \t]|$)")
 EMPTY_MSGID_RE = re.compile(r'^msgid[ \t]+""[ \t]*\r?$')
@@ -126,6 +126,42 @@ def decode_git_output(raw):
     return raw
 
 
+def split_po_lines_lf(text):
+    """Split text strictly on LF without splitting on CR or Unicode separators."""
+    return list(io.StringIO(text, newline="\n"))
+
+
+def read_base_po_lines_bounded(filename, max_bytes=MAX_PO_FILE_BYTES):
+    """Read the index copy of `filename` bounded by `max_bytes`."""
+    cmd = ["git", "show", f":0:{filename}"]
+    proc = subprocess.Popen(
+        cmd,
+        shell=False,
+        stdout=subprocess.PIPE,
+    )
+    chunks = []
+    total_bytes = 0
+    try:
+        while True:
+            chunk = proc.stdout.read(65536)
+            if not chunk:
+                break
+            total_bytes += len(chunk)
+            if total_bytes > max_bytes:
+                proc.kill()
+                proc.wait()
+                raise ValueError(
+                    f"Base .po file {filename!r} exceeds maximum size of {max_bytes} bytes"
+                )
+            chunks.append(chunk)
+    finally:
+        proc.stdout.close()
+    returncode = proc.wait()
+    if returncode != 0:
+        raise subprocess.CalledProcessError(returncode, cmd)
+    return split_po_lines_lf(decode_git_output(b"".join(chunks)))
+
+
 def find_header_msgstr_range(po_lines):
     """Return (start_line, end_line) for the PO header msgstr block."""
     state = "before_header"
@@ -169,11 +205,11 @@ def has_header_pot_creation_date_change(
 ):
     """Return True only if POT-Creation-Date changed inside the PO header block."""
     new_line = None
-    for raw_line in io.StringIO(diff_stdout, newline="\n"):
+    for raw_line in split_po_lines_lf(diff_stdout):
         line = raw_line.rstrip("\n")
         hunk = HUNK_HEADER_RE.match(line)
         if hunk:
-            new_line = int(hunk.group(1))
+            new_line = int(hunk.group(3))
             continue
         if new_line is None:
             continue
@@ -191,6 +227,55 @@ def has_header_pot_creation_date_change(
         elif line.startswith(" "):
             new_line += 1
     return False
+
+
+def extract_deleted_line_numbers(diff_stdout):
+    """Return 1-based old-file line numbers deleted in a unified diff."""
+    deleted_lines = set()
+    old_line = None
+    old_remaining = 0
+    for raw_line in split_po_lines_lf(diff_stdout):
+        line = raw_line.rstrip("\n")
+        hunk = HUNK_HEADER_RE.match(line)
+        if hunk:
+            old_line = int(hunk.group(1))
+            old_remaining = 1 if hunk.group(2) is None else int(hunk.group(2))
+            continue
+        if old_line is None or old_remaining <= 0:
+            continue
+        if line.startswith("\\"):
+            continue
+        if line.startswith("-"):
+            deleted_lines.add(old_line)
+            old_line += 1
+            old_remaining -= 1
+        elif line.startswith(" "):
+            old_line += 1
+            old_remaining -= 1
+    return deleted_lines
+
+
+def find_msgid_lines(po_lines):
+    """Return the set of 1-based line numbers in msgid/msgid_plural blocks."""
+    msgid_lines = set()
+    saw_msgid = False
+    for line_number, line in enumerate(po_lines, start=1):
+        stripped = line.lstrip(" \t")
+        if MSGID_START_RE.match(stripped):
+            saw_msgid = True
+        elif (
+            MSGSTR_START_RE.match(stripped)
+            or MSGCTXT_START_RE.match(stripped)
+            or stripped.startswith("#")
+            or stripped.strip() == ""
+        ):
+            saw_msgid = False
+        elif not stripped.startswith('"'):
+            saw_msgid = False
+
+        if saw_msgid:
+            msgid_lines.add(line_number)
+    return msgid_lines
 
 
 def main():
@@ -229,8 +314,9 @@ def main():
             check=True,
             stdout=subprocess.PIPE,
         )
+        diff_text = decode_git_output(diff_content.stdout)
         if has_header_pot_creation_date_change(
-            decode_git_output(diff_content.stdout),
+            diff_text,
             header_end_line,
             header_start_line=header_start_line,
         ):
@@ -248,29 +334,38 @@ def main():
         changed_lines = {
             i + 1
             for i, line in enumerate(
-                io.StringIO(decode_git_output(blame.stdout), newline="\n")
+                split_po_lines_lf(decode_git_output(blame.stdout))
             )
             if line.startswith("00000000")
         }
 
         # Look for a changed line within a `msgid` / `msgid_plural` block.
-        saw_msgid = False
-        for line_number, line in enumerate(po_lines, start=1):
-            stripped = line.lstrip(" \t")
-            if MSGID_START_RE.match(stripped):
-                saw_msgid = True
-            elif (
-                MSGSTR_START_RE.match(stripped)
-                or MSGCTXT_START_RE.match(stripped)
-                or stripped.startswith("#")
-                or stripped.strip() == ""
-            ):
-                saw_msgid = False
-            elif not stripped.startswith('"'):
-                saw_msgid = False
+        changed_msgid_lines = sorted(
+            find_msgid_lines(po_lines) & changed_lines
+        )
+        if changed_msgid_lines:
+            print(f"Changed msgid in file {filename}:{changed_msgid_lines[0]}!")
+            print(
+                "Please read https://github.com/google/comprehensive-rust/blob/main/TRANSLATIONS.md#creating-and-updating-translations."
+            )
+            return 1
 
-            if saw_msgid and line_number in changed_lines:
-                print(f"Changed msgid in file {filename}:{line_number}!")
+        # Also check whether any deleted old-file lines belonged to a
+        # `msgid` / `msgid_plural` block in the index base revision.
+        deleted_lines = extract_deleted_line_numbers(diff_text)
+        if deleted_lines:
+            try:
+                base_po_lines = read_base_po_lines_bounded(filename)
+            except (OSError, ValueError, subprocess.CalledProcessError) as err:
+                print(f"Error inspecting base {filename}: {err}")
+                return 1
+            deleted_msgid_lines = sorted(
+                find_msgid_lines(base_po_lines) & deleted_lines
+            )
+            if deleted_msgid_lines:
+                print(
+                    f"Changed msgid in file {filename}:{deleted_msgid_lines[0]} (deleted)!"
+                )
                 print(
                     "Please read https://github.com/google/comprehensive-rust/blob/main/TRANSLATIONS.md#creating-and-updating-translations."
                 )

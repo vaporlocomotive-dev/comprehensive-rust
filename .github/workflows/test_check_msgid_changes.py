@@ -20,6 +20,7 @@ import pathlib
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -428,6 +429,108 @@ class CheckMsgidChangesTests(unittest.TestCase):
             res = self.run_script(tmp)
             self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
             self.assertIn("Changed msgid in file ko.po:7", res.stdout)
+
+    def test_pot_creation_date_regex_valid_whitespace_and_no_redos(self):
+        module = load_module()
+        regex = module.POT_CREATION_DATE_ADD_RE
+
+        for valid in [
+            '+"POT-Creation-Date: 2026-01-01\\n"',
+            '+"POT-Creation-Date: 2026-01-01 12:34+0000\\n"\r',
+            '+"POT-Creation-Date:2026-01-01\\n"  ',
+            '+"POT-Creation-Date:\t2026-01-01\\n"',
+        ]:
+            self.assertIsNotNone(regex.match(valid), f"should match {valid!r}")
+
+        for invalid in [
+            '+"POT-Creation-Date:\\n"',
+            '+"POT-Creation-Date:   \\n"',
+            '+"POT-Creation-Date:\t \t\\n"',
+            '+"POT-Creation-Date: 2026-01-01"',
+        ]:
+            self.assertIsNone(
+                regex.match(invalid), f"should reject {invalid!r}"
+            )
+
+        payload = '+"POT-Creation-Date:' + (" " * 100_000) + "!"
+        start = time.monotonic()
+        match = regex.match(payload)
+        elapsed = time.monotonic() - start
+        self.assertIsNone(match)
+        self.assertLess(elapsed, 0.1)
+
+    def test_rejects_deleted_msgid_continuation_and_stanza_allows_msgstr_deletion(
+        self,
+    ):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = pathlib.Path(tmp)
+            self.init_repo(tmp)
+            po_file = tmp_path / "ko.po"
+            base_content = (
+                'msgid ""\n'
+                'msgstr ""\n'
+                '"POT-Creation-Date: 2026-01-01\\n"\n\n'
+                'msgid ""\n'
+                '"first line "\n'
+                '"second line"\n'
+                'msgstr ""\n'
+                '"trans line 1 "\n'
+                '"trans line 2"\n\n'
+                'msgid "one item"\n'
+                'msgid_plural ""\n'
+                '"many "\n'
+                '"items"\n'
+                'msgstr[0] "one"\n'
+                'msgstr[1] "many"\n\n'
+                'msgid "removable"\n'
+                'msgstr "removable_tr"\n'
+            )
+            po_file.write_text(base_content, encoding="utf-8")
+            self.run_git(tmp, "add", "--", "ko.po")
+            self.run_git(tmp, "commit", "-m", "initial")
+
+            # Deleting a continuation line from a multi-line msgid must fail.
+            po_file.write_text(
+                base_content.replace('"second line"\n', ""),
+                encoding="utf-8",
+            )
+            res = self.run_script(tmp)
+            self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
+            self.assertIn("Changed msgid in file ko.po:7", res.stdout)
+
+            # Deleting a msgid_plural continuation line must fail.
+            po_file.write_text(
+                base_content.replace('"items"\n', ""),
+                encoding="utf-8",
+            )
+            res_plural = self.run_script(tmp)
+            self.assertEqual(
+                res_plural.returncode, 1, res_plural.stdout + res_plural.stderr
+            )
+            self.assertIn("Changed msgid in file ko.po:15", res_plural.stdout)
+
+            # Deleting an entire msgid/msgstr stanza must fail.
+            po_file.write_text(
+                base_content.replace(
+                    '\nmsgid "removable"\nmsgstr "removable_tr"\n', "\n"
+                ),
+                encoding="utf-8",
+            )
+            res_stanza = self.run_script(tmp)
+            self.assertEqual(
+                res_stanza.returncode, 1, res_stanza.stdout + res_stanza.stderr
+            )
+            self.assertIn("Changed msgid in file ko.po:19", res_stanza.stdout)
+
+            # Deleting a msgstr continuation line must still be allowed.
+            po_file.write_text(
+                base_content.replace('"trans line 2"\n', ""),
+                encoding="utf-8",
+            )
+            res_msgstr = self.run_script(tmp)
+            self.assertEqual(
+                res_msgstr.returncode, 0, res_msgstr.stdout + res_msgstr.stderr
+            )
 
 
 if __name__ == "__main__":

@@ -255,9 +255,11 @@ pub fn validate_frontmatter_yaml(raw: &str) -> anyhow::Result<()> {
             !in_single && !in_double,
             "multiline or unterminated quoted strings are not allowed in frontmatter"
         );
+        ensure!(
+            flow_depth == 0,
+            "multiline or unclosed YAML flow collections are not allowed in frontmatter"
+        );
     }
-
-    ensure!(flow_depth == 0, "unclosed YAML flow collection in frontmatter");
 
     Ok(())
 }
@@ -430,6 +432,12 @@ mod tests {
             "- - - - - 1",
             "? ? ? ? ? 1",
             "- - - [[1]]",
+            // Multiline flow collections must not allow plain-scalar quote desync.
+            "{ course: hello\n  'world, minutes: &a 5, target_minutes: *a # '\n}",
+            "{ course: hello\n  \"world, minutes: &a 5, target_minutes: *a # \"\n}",
+            "{ course: hello\n  'world, <<: { minutes: 5 } # '\n}",
+            "{ course: hello\n  'world, session: !!str injected # '\n}",
+            "{ course: hello\n  'world, minutes: [[[[[[1]]]]]] # '\n}",
         ] {
             assert!(
                 validate_frontmatter_yaml(bad).is_err(),
@@ -447,11 +455,59 @@ mod tests {
         assert_eq!(fm.minutes, Some(5));
 
         // JSON-style flow mappings with unspaced colons remain valid when safe.
+        assert!(
+            validate_frontmatter_yaml(r#"{"course":"Rust & Safety","minutes":5}"#)
+                .is_ok()
+        );
         let json_chapter = chapter_with(
             "---\n{\"course\":\"Rust & Safety\",\"minutes\":5}\n---\n# Slide\n",
         );
         let (json_fm, _) = split_frontmatter(&json_chapter).unwrap();
         assert_eq!(json_fm.course.as_deref(), Some("Rust & Safety"));
         assert_eq!(json_fm.minutes, Some(5));
+    }
+
+    #[test]
+    fn parses_all_everyday_unsafe_frontmatter() {
+        use std::fs;
+        use std::path::{Path, PathBuf};
+
+        fn collect_markdown_files(dir: &Path, out: &mut Vec<PathBuf>) {
+            for entry in fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    collect_markdown_files(&path, out);
+                } else if path.extension().and_then(|e| e.to_str()) == Some("md") {
+                    out.push(path);
+                }
+            }
+        }
+
+        let root =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../src/everyday-unsafe");
+        let mut files = Vec::new();
+        collect_markdown_files(&root, &mut files);
+        assert!(
+            !files.is_empty(),
+            "expected markdown files under {}",
+            root.display()
+        );
+
+        let mut with_frontmatter = 0usize;
+        for path in files {
+            let content = fs::read_to_string(&path).unwrap();
+            let has_fm = matter(&content).is_some();
+            if has_fm {
+                with_frontmatter += 1;
+            }
+            let chapter = Chapter::new("test", content, path.clone(), vec![]);
+            split_frontmatter(&chapter).unwrap_or_else(|err| {
+                panic!("failed to parse frontmatter in {}: {err:#}", path.display())
+            });
+        }
+        assert!(
+            with_frontmatter > 0,
+            "expected at least one everyday-unsafe file with frontmatter"
+        );
     }
 }

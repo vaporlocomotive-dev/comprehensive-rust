@@ -31,6 +31,7 @@ fn resolve_source_path(src_root: &Path, path: &Path) -> anyhow::Result<PathBuf> 
         path
     );
     let mut current = src_root.to_path_buf();
+    let mut final_meta = None;
     for component in path.components() {
         current.push(component.as_os_str());
         let meta = fs::symlink_metadata(&current).with_context(|| {
@@ -41,10 +42,10 @@ fn resolve_source_path(src_root: &Path, path: &Path) -> anyhow::Result<PathBuf> 
             "Slide source path must not traverse symlinks: {:?}",
             path
         );
+        final_meta = Some(meta);
     }
-    let final_meta = fs::symlink_metadata(&current).with_context(|| {
-        format!("Unable to inspect slide source path {:?}", path)
-    })?;
+    let final_meta = final_meta
+        .with_context(|| format!("Invalid slide source path {:?}", path))?;
     ensure!(
         final_meta.file_type().is_file(),
         "Slide source path is not a regular file: {:?}",
@@ -61,12 +62,34 @@ fn resolve_source_path(src_root: &Path, path: &Path) -> anyhow::Result<PathBuf> 
     Ok(candidate)
 }
 
+fn validate_src_dir(src_path: &Path) -> anyhow::Result<PathBuf> {
+    let meta = fs::symlink_metadata(src_path).with_context(|| {
+        format!("Unable to inspect src directory {:?}", src_path)
+    })?;
+    ensure!(
+        !meta.file_type().is_symlink() && meta.file_type().is_dir(),
+        "src directory must be a regular directory, not a symbolic link: {:?}",
+        src_path
+    );
+    src_path.canonicalize().with_context(|| {
+        format!("Unable to canonicalize src directory {:?}", src_path)
+    })
+}
+
 fn read_source_file(
     src_root: &Path,
     path: &Path,
     max_bytes: u64,
 ) -> anyhow::Result<String> {
     let resolved = resolve_source_path(src_root, path)?;
+    let pre_meta = fs::symlink_metadata(&resolved).with_context(|| {
+        format!("Unable to inspect slide source file {:?}", resolved)
+    })?;
+    ensure!(
+        !pre_meta.file_type().is_symlink() && pre_meta.file_type().is_file(),
+        "Slide source path is not a regular file: {:?}",
+        path
+    );
     let file = File::open(&resolved).with_context(|| {
         format!("Unable to open slide source file {:?}", resolved)
     })?;
@@ -74,6 +97,15 @@ fn read_source_file(
         format!("Unable to stat slide source file {:?}", resolved)
     })?;
     ensure!(meta.is_file(), "Slide source path is not a regular file: {:?}", path);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        ensure!(
+            pre_meta.dev() == meta.dev() && pre_meta.ino() == meta.ino(),
+            "Slide source file changed while opening: {:?}",
+            path
+        );
+    }
     ensure!(
         meta.len() <= max_bytes,
         "Slide source file {:?} exceeds maximum size of {} bytes",
@@ -103,13 +135,10 @@ fn main() {
     pretty_env_logger::init();
     let root_dir = ".";
     let mdbook = MDBook::load(root_dir).expect("Unable to load the book");
+    let src_dir =
+        validate_src_dir(&mdbook.source_dir()).expect("Invalid src directory");
     let (courses, _) = Courses::extract_structure(mdbook.book)
         .expect("Unable to extract course structure");
-
-    let src_path = Path::new("src");
-    assert!(!src_path.is_symlink(), "src directory must not be a symbolic link");
-    let src_dir =
-        src_path.canonicalize().expect("Unable to canonicalize src directory");
     for course in &courses {
         println!("{}", format_heading("COURSE", &course.name));
         for session in course {
@@ -205,5 +234,23 @@ mod tests {
             format_heading("SLIDE", "Title\r\n# Injected\x1b[31m\0"),
             "# SLIDE: Title # Injected[31m"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn validate_src_dir_rejects_symlink_and_accepts_regular_dir() {
+        use std::os::unix::fs::symlink;
+        let base = std::env::temp_dir()
+            .join(format!("mdbook-course-srcdir-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let real = base.join("real");
+        fs::create_dir_all(&real).unwrap();
+        let linked = base.join("linked");
+        symlink(&real, &linked).unwrap();
+
+        assert_eq!(validate_src_dir(&real).unwrap(), real.canonicalize().unwrap());
+        assert!(validate_src_dir(&linked).is_err());
+
+        fs::remove_dir_all(&base).unwrap();
     }
 }

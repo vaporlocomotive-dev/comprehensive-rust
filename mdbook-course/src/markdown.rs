@@ -14,7 +14,7 @@
 // limitations under the License.
 
 use std::fmt::{self, Write as _};
-use std::path::{Component, Path};
+use std::path::{Component, Path, PathBuf};
 
 fn percent_encode_path_segment(segment: &str) -> String {
     let mut out = String::with_capacity(segment.len());
@@ -71,14 +71,28 @@ fn escape_table_cell(cell: &str) -> String {
     escaped
 }
 
+fn normalize_book_path(path: &Path) -> PathBuf {
+    let mut normalized = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::Normal(part) => normalized.push(part),
+            Component::ParentDir => {
+                normalized.pop();
+            }
+            Component::CurDir | Component::RootDir | Component::Prefix(_) => {}
+        }
+    }
+    normalized
+}
+
 /// Given a source_path for the markdown file being rendered and a source_path
 /// for the target, generate a relative link.
 pub fn relative_link(
     doc_path: impl AsRef<Path>,
     target_path: impl AsRef<Path>,
 ) -> String {
-    let doc_path = doc_path.as_ref();
-    let target_path = target_path.as_ref();
+    let doc_path = normalize_book_path(doc_path.as_ref());
+    let target_path = normalize_book_path(target_path.as_ref());
 
     let mut dotdot = -1;
     for parent in doc_path.ancestors() {
@@ -90,13 +104,9 @@ pub fn relative_link(
 
     let mut encoded_segments = Vec::new();
     for component in target_path.components() {
-        match component {
-            Component::Normal(part) => {
-                encoded_segments
-                    .push(percent_encode_path_segment(&part.to_string_lossy()));
-            }
-            Component::ParentDir => encoded_segments.push("..".to_string()),
-            Component::CurDir | Component::RootDir | Component::Prefix(_) => {}
+        if let Component::Normal(part) = component {
+            encoded_segments
+                .push(percent_encode_path_segment(&part.to_string_lossy()));
         }
     }
     let encoded_target = encoded_segments.join("/");
@@ -307,6 +317,28 @@ mod test {
         assert_eq!(
             relative_link(Path::new("welcome.md"), Path::new("//evil.example/x.md")),
             "./evil.example/x.md"
+        );
+    }
+
+    #[test]
+    fn relative_link_clamps_parent_traversal_to_book_root() {
+        assert_eq!(
+            relative_link(Path::new("welcome.md"), Path::new("../../outside.html")),
+            "./outside.html"
+        );
+        assert_eq!(
+            relative_link(
+                Path::new("references/foo.md"),
+                Path::new("references/../../outside.html")
+            ),
+            "../outside.html"
+        );
+        assert_eq!(
+            relative_link(
+                Path::new("references/foo.md"),
+                Path::new("hello-world/sub/../foo.md")
+            ),
+            "../hello-world/foo.md"
         );
     }
 

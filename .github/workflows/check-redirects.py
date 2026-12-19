@@ -510,7 +510,13 @@ def extract_redirects_fallback(toml_text):
     bracket_depth = 0
     multiline_quote = None
 
-    for raw_line in toml_text.splitlines():
+    raw_lines = toml_text.split("\n")
+    last_idx = len(raw_lines) - 1
+    for idx, raw_line in enumerate(raw_lines):
+        if idx < last_idx and raw_line.endswith("\r"):
+            raw_line = raw_line[:-1]
+        if "\r" in raw_line:
+            raise ValueError("Bare carriage return is not allowed in TOML")
         no_comment, multiline_quote = scan_toml_line(raw_line, multiline_quote)
         stripped = no_comment.strip()
         if not stripped:
@@ -645,7 +651,7 @@ def read_book_toml_lines(book_toml_path, max_bytes=MAX_BOOK_TOML_BYTES):
         )
     lines = []
     total_bytes = 0
-    with open(book_toml_path, "r", encoding="utf-8") as f:
+    with open(book_toml_path, "r", encoding="utf-8", newline="") as f:
         for line in f:
             total_bytes += len(line.encode("utf-8"))
             if total_bytes > max_bytes:

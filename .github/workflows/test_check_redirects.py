@@ -309,6 +309,72 @@ class CheckRedirectsTests(unittest.TestCase):
                 '[book]\ndescription = """\nunterminated\n'
             )
 
+    def test_rejects_unicode_line_separators_and_bare_cr_toml_differentials(
+        self,
+    ):
+        module = load_module()
+
+        # Unicode line separators in comments are not TOML 1.0 newlines;
+        # [other] remains commented out and the redirect stays active.
+        for sep in ("\u2028", "\u2029", "\x85"):
+            payload = (
+                "[output.html.redirect]\n"
+                f"# comment{sep}[other]\n"
+                '"evil.html" = "https://evil.example/phish.html"\n'
+            )
+            entries, invalid = module.extract_redirects_fallback(payload)
+            self.assertEqual(invalid, [])
+            self.assertEqual(
+                [(src, dst) for src, dst, _ in entries],
+                [("evil.html", "https://evil.example/phish.html")],
+            )
+
+            with tempfile.TemporaryDirectory() as tmp:
+                root = pathlib.Path(tmp)
+                self.init_repo(root)
+                (root / "src").mkdir()
+                (root / "src" / "page.md").write_text("# Page\n")
+                (root / "book.toml").write_bytes(payload.encode("utf-8"))
+                self.run_git(root, "add", ".")
+                self.run_git(root, "commit", "-m", "initial")
+
+                res = self.run_script(root, "HEAD")
+                self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
+                self.assertIn("evil.html", res.stdout)
+
+        # Bare CR is invalid in TOML 1.0 and must fail closed.
+        for bad_cr in (
+            "[output.html.redirect]\n# comment\r[other]\n"
+            '"evil.html" = "https://evil.example/phish.html"\n',
+            "[output.html.redirect]\n# comment\r",
+        ):
+            with self.assertRaises(ValueError):
+                module.extract_redirects_fallback(bad_cr)
+
+            with tempfile.TemporaryDirectory() as tmp:
+                root = pathlib.Path(tmp)
+                self.init_repo(root)
+                (root / "src").mkdir()
+                (root / "src" / "page.md").write_text("# Page\n")
+                (root / "book.toml").write_bytes(bad_cr.encode("utf-8"))
+                self.run_git(root, "add", ".")
+                self.run_git(root, "commit", "-m", "initial")
+
+                res = self.run_script(root, "HEAD")
+                self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
+
+        # Valid CRLF newlines still parse cleanly.
+        crlf_toml = (
+            "[output.html.redirect]\r\n"
+            '"old.html" = "page.html"\r\n'
+        )
+        entries, invalid = module.extract_redirects_fallback(crlf_toml)
+        self.assertEqual(invalid, [])
+        self.assertEqual(
+            [(src, dst) for src, dst, _ in entries],
+            [("old.html", "page.html")],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

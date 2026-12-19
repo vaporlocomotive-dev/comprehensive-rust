@@ -11,8 +11,10 @@
       Array.from(document.querySelectorAll(".playground")).forEach(
         function (pre_block) {
           let code_block = pre_block.querySelector("code");
+          if (!code_block || !code_block.classList.contains("editable")) {
+            return;
+          }
           if (
-            code_block &&
             Object.prototype.hasOwnProperty.call(codes, i) &&
             typeof codes[i] === "string"
           ) {
@@ -33,7 +35,7 @@
     Array.from(document.querySelectorAll(".playground")).forEach(
       function (pre_block) {
         let code_block = pre_block.querySelector("code");
-        if (code_block) {
+        if (code_block && code_block.classList.contains("editable")) {
           let editor = window.ace.edit(code_block);
           let code = editor.getValue();
           codes.push(code);

@@ -22,10 +22,14 @@
 
 use anyhow::{Context, Result, anyhow, ensure};
 use clap::{Parser, Subcommand};
-use std::fs::File;
+use std::ffi::OsString;
+use std::fs::{File, OpenOptions};
 use std::io::Read;
+#[cfg(unix)]
+use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::{env, fs};
 use walkdir::WalkDir;
 
@@ -119,19 +123,138 @@ fn run_command(cmd: &mut Command) -> Result<()> {
     Ok(())
 }
 
-/// Copy `src` to `dest`, deleting `dest` first, if present.
+struct TempFileGuard(Option<PathBuf>);
+
+impl Drop for TempFileGuard {
+    fn drop(&mut self) {
+        if let Some(path) = self.0.take() {
+            #[cfg(windows)]
+            if let Ok(meta) = fs::metadata(&path) {
+                let mut perms = meta.permissions();
+                if perms.readonly() {
+                    perms.set_readonly(false);
+                    let _ = fs::set_permissions(&path, perms);
+                }
+            }
+            let _ = fs::remove_file(path);
+        }
+    }
+}
+
+/// Atomically copy `src` to `dest` via a sibling temporary file.
 ///
 /// This is unlike [`fs::copy`] which fails if `dest` exists and is a
 /// read-only file. Bazel creates read-only files in `bazel-bin/`.
 fn copy(src: &Path, dest: &Path) -> Result<u64> {
-    if let Err(e) = fs::remove_file(dest)
-        && e.kind() != std::io::ErrorKind::NotFound
-    {
-        return Err(anyhow!("Failed to remove {}: {}", dest.display(), e));
-    }
-    let len = fs::copy(src, dest).with_context(|| {
-        format!("Failed to copy {} to {}", src.display(), dest.display())
+    static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+    let mut src_file = File::open(src)
+        .with_context(|| format!("Failed to open source {}", src.display()))?;
+    let src_meta = src_file
+        .metadata()
+        .with_context(|| format!("Failed to inspect source {}", src.display()))?;
+    ensure!(
+        src_meta.file_type().is_file(),
+        "Source path is not a regular file: {}",
+        src.display()
+    );
+
+    let parent = dest.parent().ok_or_else(|| {
+        anyhow!("Destination path has no parent directory: {}", dest.display())
     })?;
+    let file_name = dest.file_name().ok_or_else(|| {
+        anyhow!("Invalid destination filename: {}", dest.display())
+    })?;
+    if !parent.as_os_str().is_empty() {
+        fs::create_dir_all(parent).with_context(|| {
+            format!("Failed to create destination directory {}", parent.display())
+        })?;
+    }
+
+    let mut tmp = None;
+    for _ in 0..64 {
+        let counter = TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let mut tmp_name = OsString::from(".");
+        tmp_name.push(file_name);
+        tmp_name.push(format!(".{}.{counter}.tmp", std::process::id()));
+        let candidate = parent.join(tmp_name);
+        match OpenOptions::new().write(true).create_new(true).open(&candidate) {
+            Ok(file) => {
+                tmp = Some((file, candidate));
+                break;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => {
+                return Err(e).with_context(|| {
+                    format!(
+                        "Failed to create temporary file in {}",
+                        parent.display()
+                    )
+                });
+            }
+        }
+    }
+    let (tmp_file, tmp_path) = tmp.ok_or_else(|| {
+        anyhow!("Failed to allocate temporary file in {}", parent.display())
+    })?;
+    let mut guard = TempFileGuard(Some(tmp_path.clone()));
+
+    let len = {
+        let mut tmp_file = tmp_file;
+        let len =
+            std::io::copy(&mut src_file, &mut tmp_file).with_context(|| {
+                format!("Failed to copy {} to {}", src.display(), dest.display())
+            })?;
+        tmp_file.set_permissions(src_meta.permissions()).with_context(|| {
+            format!("Failed to set permissions on {}", tmp_path.display())
+        })?;
+        len
+    };
+
+    #[cfg(unix)]
+    {
+        fs::rename(&tmp_path, dest).with_context(|| {
+            format!(
+                "Failed to replace {} with {}",
+                dest.display(),
+                tmp_path.display()
+            )
+        })?;
+    }
+    #[cfg(not(unix))]
+    {
+        if let Err(err) = fs::rename(&tmp_path, dest) {
+            if dest.exists() {
+                if let Ok(meta) = fs::metadata(dest) {
+                    let mut perms = meta.permissions();
+                    if perms.readonly() {
+                        perms.set_readonly(false);
+                        let _ = fs::set_permissions(dest, perms);
+                    }
+                }
+                fs::remove_file(dest).with_context(|| {
+                    format!("Failed to remove existing {}", dest.display())
+                })?;
+                fs::rename(&tmp_path, dest).with_context(|| {
+                    format!(
+                        "Failed to replace {} with {}",
+                        dest.display(),
+                        tmp_path.display()
+                    )
+                })?;
+            } else {
+                return Err(err).with_context(|| {
+                    format!(
+                        "Failed to replace {} with {}",
+                        dest.display(),
+                        tmp_path.display()
+                    )
+                });
+            }
+        }
+    }
+
+    guard.0 = None;
     Ok(len)
 }
 
@@ -164,14 +287,15 @@ fn install_tools() -> Result<()> {
 
     // Copy compiled tools to ~/.cargo/bin, the same way `cargo
     // install` would.
-    let bin_dir = resolve_cargo_bin_dir(
-        env::var("CARGO_HOME").ok().as_deref(),
-        std::env::home_dir(),
-    )?;
+    let bin_dir =
+        resolve_cargo_bin_dir(env::var("CARGO_HOME"), std::env::home_dir())?;
+    fs::create_dir_all(&bin_dir).with_context(|| {
+        format!("Failed to create tool directory {}", bin_dir.display())
+    })?;
 
     for (target, name) in bazel_tools {
         let src = get_bazel_output_path(target)?;
-        let dest = bin_dir.join(name);
+        let dest = bin_dir.join(format!("{name}{}", env::consts::EXE_SUFFIX));
         copy(&src, &dest)?;
     }
 
@@ -262,8 +386,7 @@ fn create_slide_list(html_directory: PathBuf) -> Result<()> {
         println!("CI environment detected, checking only modified slides.");
         // GITHUB_BASE_REF is available in PRs. Default to 'main' for other CI
         // contexts.
-        let base_ref =
-            resolve_base_ref(env::var("GITHUB_BASE_REF").ok().as_deref())?;
+        let base_ref = resolve_base_ref_env(env::var("GITHUB_BASE_REF"))?;
         let mut cmd = Command::new("git");
         cmd.current_dir(workspace_dir)
             .arg("diff")
@@ -342,7 +465,7 @@ fn create_slide_list(html_directory: PathBuf) -> Result<()> {
 
     // Write the file list into a .ts file that can be read by the JS based webtest
     let output_path = tests_dir.join("src").join("slides").join("slides.list.ts");
-    let output_content = format_slide_list(&slides);
+    let output_content = format_slide_list(&slides)?;
 
     fs::write(&output_path, output_content)
         .with_context(|| format!("Failed to write to {}", output_path.display()))?;
@@ -365,15 +488,33 @@ fn escape_ts_string(value: &str) -> String {
     escaped
 }
 
-fn format_slide_list(slides: &[PathBuf]) -> String {
+fn format_slide_list(slides: &[PathBuf]) -> Result<String> {
     let mut output_content = "export const slides = [\n".to_string();
     for slide in slides {
+        let mut parts = Vec::new();
+        for component in slide.components() {
+            match component {
+                Component::Normal(c) => {
+                    let s = c.to_str().ok_or_else(|| {
+                        anyhow!("Slide path is not valid UTF-8: {slide:?}")
+                    })?;
+                    parts.push(s);
+                }
+                _ => {
+                    return Err(anyhow!(
+                        "Slide path contains unexpected component: {slide:?}"
+                    ));
+                }
+            }
+        }
+        ensure!(!parts.is_empty(), "Slide path is empty: {slide:?}");
+        let normalized = parts.join("/");
         output_content.push_str("  ");
-        output_content.push_str(&escape_ts_string(&slide.to_string_lossy()));
+        output_content.push_str(&escape_ts_string(&normalized));
         output_content.push_str(",\n");
     }
     output_content.push_str("];\n");
-    output_content
+    Ok(output_content)
 }
 
 fn run_rust_tests() -> Result<()> {
@@ -383,6 +524,18 @@ fn run_rust_tests() -> Result<()> {
     let mut cmd = Command::new("mdbook");
     cmd.current_dir(workspace_root).arg("test");
     run_command(&mut cmd)
+}
+
+fn resolve_base_ref_env(
+    raw: std::result::Result<String, env::VarError>,
+) -> Result<String> {
+    match raw {
+        Ok(value) => resolve_base_ref(Some(&value)),
+        Err(env::VarError::NotPresent) => resolve_base_ref(None),
+        Err(env::VarError::NotUnicode(raw)) => {
+            Err(anyhow!("GITHUB_BASE_REF is not valid UTF-8: {raw:?}"))
+        }
+    }
 }
 
 fn resolve_base_ref(raw: Option<&str>) -> Result<String> {
@@ -410,18 +563,23 @@ fn resolve_base_ref(raw: Option<&str>) -> Result<String> {
 }
 
 fn resolve_cargo_bin_dir(
-    cargo_home: Option<&str>,
+    cargo_home: std::result::Result<String, env::VarError>,
     home_dir: Option<PathBuf>,
 ) -> Result<PathBuf> {
     let cargo_home = match cargo_home {
-        Some(raw) => {
+        Ok(raw) => {
             ensure!(
                 !raw.is_empty() && !raw.chars().any(|c| c.is_control()),
                 "Invalid CARGO_HOME: {raw:?}"
             );
             PathBuf::from(raw)
         }
-        None => home_dir.ok_or(anyhow!("No home directory"))?.join(".cargo"),
+        Err(env::VarError::NotPresent) => {
+            home_dir.ok_or_else(|| anyhow!("No home directory"))?.join(".cargo")
+        }
+        Err(env::VarError::NotUnicode(raw)) => {
+            return Err(anyhow!("CARGO_HOME is not valid UTF-8: {raw:?}"));
+        }
     };
     Ok(cargo_home.join("bin"))
 }
@@ -437,7 +595,11 @@ fn read_html_slide_bounded(
         "Invalid slide path: {:?}",
         slide
     );
-    let mut current = html_root.to_path_buf();
+    let canon_root = html_root.canonicalize().with_context(|| {
+        format!("Failed to canonicalize {}", html_root.display())
+    })?;
+    let mut current = canon_root.clone();
+    let mut last_meta = None;
     for component in slide.components() {
         current.push(component.as_os_str());
         match fs::symlink_metadata(&current) {
@@ -447,6 +609,7 @@ fn read_html_slide_bounded(
                     "Slide path traverses a symlink: {:?}",
                     slide
                 );
+                last_meta = Some(meta);
             }
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
                 return Ok(None);
@@ -458,8 +621,8 @@ fn read_html_slide_bounded(
             }
         }
     }
-    let meta = fs::symlink_metadata(&current)
-        .with_context(|| format!("Failed to stat slide: {}", slide.display()))?;
+    let meta =
+        last_meta.ok_or_else(|| anyhow!("Invalid slide path: {:?}", slide))?;
     if !meta.file_type().is_file() {
         return Ok(None);
     }
@@ -467,7 +630,7 @@ fn read_html_slide_bounded(
         .canonicalize()
         .with_context(|| format!("Failed to resolve slide: {}", slide.display()))?;
     ensure!(
-        resolved.starts_with(html_root),
+        resolved.starts_with(&canon_root),
         "Slide path escapes HTML root: {:?}",
         slide
     );
@@ -479,6 +642,34 @@ fn read_html_slide_bounded(
     );
     let file = File::open(&resolved)
         .with_context(|| format!("Failed to open slide: {}", slide.display()))?;
+    let file_meta = file
+        .metadata()
+        .with_context(|| format!("Failed to stat slide: {}", slide.display()))?;
+    ensure!(
+        file_meta.file_type().is_file(),
+        "Slide path is not a regular file: {:?}",
+        slide
+    );
+    ensure!(
+        file_meta.len() <= max_bytes,
+        "Slide file {} exceeds maximum size of {} bytes",
+        slide.display(),
+        max_bytes
+    );
+    #[cfg(unix)]
+    ensure!(
+        (file_meta.dev(), file_meta.ino()) == (meta.dev(), meta.ino()),
+        "Slide file changed while opening: {:?}",
+        slide
+    );
+    let rechecked = current.canonicalize().with_context(|| {
+        format!("Failed to re-verify slide: {}", slide.display())
+    })?;
+    ensure!(
+        rechecked.starts_with(&canon_root),
+        "Slide path escapes HTML root: {:?}",
+        slide
+    );
     let mut buf = Vec::new();
     file.take(max_bytes.saturating_add(1))
         .read_to_end(&mut buf)
@@ -613,11 +804,34 @@ mod tests {
         let slides = vec![
             PathBuf::from("welcome.html"),
             PathBuf::from("android/testing.html"),
+            PathBuf::from("everyday-unsafe")
+                .join("day1-morning")
+                .join("00-welcome.html"),
         ];
         assert_eq!(
-            format_slide_list(&slides),
-            "export const slides = [\n  \"welcome.html\",\n  \"android/testing.html\",\n];\n"
+            format_slide_list(&slides).unwrap(),
+            "export const slides = [\n  \"welcome.html\",\n  \"android/testing.html\",\n  \"everyday-unsafe/day1-morning/00-welcome.html\",\n];\n"
         );
+    }
+
+    #[test]
+    fn rejects_invalid_slide_list_components() {
+        for bad in ["", "../escape.html", "/abs.html", "./cur.html"] {
+            assert!(
+                format_slide_list(&[PathBuf::from(bad)]).is_err(),
+                "expected {bad:?} to be rejected"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rejects_non_utf8_slide_paths() {
+        use std::os::unix::ffi::OsStringExt;
+        let bad = PathBuf::from(OsString::from_vec(vec![
+            b's', b'l', b'i', b'd', b'e', 0xff, b'.', b'h', b't', b'm', b'l',
+        ]));
+        assert!(format_slide_list(&[bad]).is_err());
     }
 
     #[test]
@@ -626,17 +840,23 @@ mod tests {
             PathBuf::from("evil\"; process.exit(1); //.html"),
             PathBuf::from("dir\\slide.html"),
         ];
+        #[cfg(unix)]
+        let expected = "export const slides = [\n  \"evil\\\"; process.exit(1); /.html\",\n  \"dir\\\\slide.html\",\n];\n";
+        #[cfg(windows)]
+        let expected = "export const slides = [\n  \"evil\\\"; process.exit(1); /.html\",\n  \"dir/slide.html\",\n];\n";
+        assert_eq!(format_slide_list(&slides).unwrap(), expected);
         assert_eq!(
-            format_slide_list(&slides),
-            "export const slides = [\n  \"evil\\\"; process.exit(1); //.html\",\n  \"dir\\\\slide.html\",\n];\n"
+            escape_ts_string("evil\"; process.exit(1); //.html"),
+            "\"evil\\\"; process.exit(1); //.html\""
         );
+        assert_eq!(escape_ts_string("dir\\slide.html"), "\"dir\\\\slide.html\"");
     }
 
     #[test]
     fn escapes_line_terminators_control_chars_and_unicode_units() {
         let slides = vec![PathBuf::from("a\nb\rc\0d\u{2028}e\u{2029}f🦀.html")];
         assert_eq!(
-            format_slide_list(&slides),
+            format_slide_list(&slides).unwrap(),
             "export const slides = [\n  \"a\\u000ab\\u000dc\\u0000d\\u2028e\\u2029f\\ud83e\\udd80.html\",\n];\n"
         );
     }
@@ -646,6 +866,14 @@ mod tests {
         assert_eq!(resolve_base_ref(None).unwrap(), "main");
         assert_eq!(resolve_base_ref(Some("")).unwrap(), "main");
         assert_eq!(resolve_base_ref(Some("release/1.0")).unwrap(), "release/1.0");
+        assert_eq!(
+            resolve_base_ref_env(Err(env::VarError::NotPresent)).unwrap(),
+            "main"
+        );
+        assert_eq!(
+            resolve_base_ref_env(Ok("release/2.0".into())).unwrap(),
+            "release/2.0"
+        );
         for bad in [
             "--output=evil",
             "-n",
@@ -663,6 +891,24 @@ mod tests {
                 "expected {bad:?} to be rejected"
             );
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rejects_non_utf8_env_vars() {
+        use std::os::unix::ffi::OsStringExt;
+        let bad = OsString::from_vec(vec![0xff]);
+        assert!(
+            resolve_base_ref_env(Err(env::VarError::NotUnicode(bad.clone())))
+                .is_err()
+        );
+        assert!(
+            resolve_cargo_bin_dir(
+                Err(env::VarError::NotUnicode(bad)),
+                Some(PathBuf::from("/home/dev")),
+            )
+            .is_err()
+        );
     }
 
     #[test]
@@ -708,15 +954,111 @@ mod tests {
     #[test]
     fn validates_cargo_home_resolution() {
         assert_eq!(
-            resolve_cargo_bin_dir(None, Some(PathBuf::from("/home/dev"))).unwrap(),
+            resolve_cargo_bin_dir(
+                Err(env::VarError::NotPresent),
+                Some(PathBuf::from("/home/dev")),
+            )
+            .unwrap(),
             PathBuf::from("/home/dev/.cargo/bin")
         );
         assert_eq!(
-            resolve_cargo_bin_dir(Some("/custom/cargo"), None).unwrap(),
+            resolve_cargo_bin_dir(Ok("/custom/cargo".into()), None).unwrap(),
             PathBuf::from("/custom/cargo/bin")
         );
-        assert!(resolve_cargo_bin_dir(Some(""), None).is_err());
-        assert!(resolve_cargo_bin_dir(Some("bad\ncargo"), None).is_err());
+        assert!(resolve_cargo_bin_dir(Ok(String::new()), None).is_err());
+        assert!(resolve_cargo_bin_dir(Ok("bad\ncargo".into()), None).is_err());
+        assert!(resolve_cargo_bin_dir(Ok("bad\0cargo".into()), None).is_err());
+    }
+
+    #[test]
+    fn copy_leaves_existing_readonly_dest_intact_when_src_missing() {
+        let base = std::env::temp_dir()
+            .join(format!("xtask-copy-missing-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&base).unwrap();
+        let dest = base.join("tool");
+        fs::write(&dest, b"existing-binary").unwrap();
+        let mut perms = fs::metadata(&dest).unwrap().permissions();
+        perms.set_readonly(true);
+        fs::set_permissions(&dest, perms).unwrap();
+
+        let missing_src = base.join("does-not-exist");
+        assert!(copy(&missing_src, &dest).is_err());
+        assert_eq!(fs::read(&dest).unwrap(), b"existing-binary");
+
+        #[cfg(not(unix))]
+        {
+            let mut perms = fs::metadata(&dest).unwrap().permissions();
+            perms.set_readonly(false);
+            fs::set_permissions(&dest, perms).unwrap();
+        }
+        fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn copy_overwrites_existing_readonly_dest_and_preserves_permissions() {
+        let base = std::env::temp_dir()
+            .join(format!("xtask-copy-overwrite-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&base).unwrap();
+        let src = base.join("new-tool");
+        let dest = base.join("tool");
+        fs::write(&src, b"new-binary").unwrap();
+        fs::write(&dest, b"old-binary").unwrap();
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&src, fs::Permissions::from_mode(0o555)).unwrap();
+            fs::set_permissions(&dest, fs::Permissions::from_mode(0o444)).unwrap();
+        }
+        #[cfg(not(unix))]
+        {
+            let mut perms = fs::metadata(&dest).unwrap().permissions();
+            perms.set_readonly(true);
+            fs::set_permissions(&dest, perms).unwrap();
+        }
+
+        let copied = copy(&src, &dest).unwrap();
+        assert_eq!(copied, 10);
+        assert_eq!(fs::read(&dest).unwrap(), b"new-binary");
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                fs::metadata(&dest).unwrap().permissions().mode() & 0o777,
+                0o555
+            );
+        }
+
+        #[cfg(not(unix))]
+        {
+            let mut perms = fs::metadata(&dest).unwrap().permissions();
+            perms.set_readonly(false);
+            fs::set_permissions(&dest, perms).unwrap();
+            let mut perms = fs::metadata(&src).unwrap().permissions();
+            perms.set_readonly(false);
+            fs::set_permissions(&src, perms).unwrap();
+        }
+        fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn copy_creates_missing_parent_bin_dir() {
+        let base = std::env::temp_dir()
+            .join(format!("xtask-copy-mkdir-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&base).unwrap();
+        let src = base.join("src-tool");
+        fs::write(&src, b"tool-bytes").unwrap();
+
+        let dest = base.join("missing").join("bin").join("tool");
+        assert!(!dest.parent().unwrap().exists());
+        assert_eq!(copy(&src, &dest).unwrap(), 10);
+        assert_eq!(fs::read(&dest).unwrap(), b"tool-bytes");
+
+        fs::remove_dir_all(&base).unwrap();
     }
 
     #[cfg(unix)]
