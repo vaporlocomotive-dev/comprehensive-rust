@@ -126,11 +126,19 @@ class CheckRedirectsTests(unittest.TestCase):
             outside.write_text("# secret\n")
             (root / "src").mkdir(parents=True)
             (root / "src" / "page.md").write_text("# Page\n")
-            os.symlink(root / "src" / "page.md", root / "src" / "link.md")
-            (root / "book.toml").write_text(
-                "[output.html.redirect]\n"
-                '"a.html" = "javascript:alert(1)"\n'
-                '"b.html" = "link.html"\n')
+            can_symlink = True
+            try:
+                os.symlink(root / "src" / "page.md", root / "src" / "link.md")
+            except OSError as err:
+                if os.name != "nt" or getattr(err, "winerror", None) != 1314:
+                    raise
+                can_symlink = False
+
+            book_toml = ("[output.html.redirect]\n"
+                         '"a.html" = "javascript:alert(1)"\n')
+            if can_symlink:
+                book_toml += '"b.html" = "link.html"\n'
+            (root / "book.toml").write_text(book_toml)
             self.init_repo(root)
             self.run_git(root, "add", ".")
             self.run_git(root, "commit", "-m", "initial")
@@ -138,15 +146,16 @@ class CheckRedirectsTests(unittest.TestCase):
             res = self.run_script(root, "HEAD")
             self.assertEqual(res.returncode, 1)
             self.assertIn('"a.html"', res.stdout)
-            self.assertIn('"b.html"', res.stdout)
-            self.assertIn("redirect escapes src/", res.stdout)
+            if can_symlink:
+                self.assertIn('"b.html"', res.stdout)
+                self.assertIn("redirect escapes src/", res.stdout)
 
-            # Symlinked book.toml must be rejected.
-            (root / "book.toml").unlink()
-            os.symlink(outside, root / "book.toml")
-            res_link = self.run_script(root, "HEAD")
-            self.assertEqual(res_link.returncode, 1)
-            self.assertIn("symlinked book.toml", res_link.stdout)
+                # Symlinked book.toml must be rejected.
+                (root / "book.toml").unlink()
+                os.symlink(outside, root / "book.toml")
+                res_link = self.run_script(root, "HEAD")
+                self.assertEqual(res_link.returncode, 1)
+                self.assertIn("symlinked book.toml", res_link.stdout)
 
     def test_rejects_traversal_in_source_and_intermediate_root_escape_in_target(
         self, ):

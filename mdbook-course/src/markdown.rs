@@ -14,7 +14,7 @@
 // limitations under the License.
 
 use std::fmt::{self, Write as _};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Component, Path, PathBuf, Prefix};
 
 fn percent_encode_path_segment(segment: &str) -> String {
     let mut out = String::with_capacity(segment.len());
@@ -79,7 +79,20 @@ fn normalize_book_path(path: &Path) -> PathBuf {
             Component::ParentDir => {
                 normalized.pop();
             }
-            Component::CurDir | Component::RootDir | Component::Prefix(_) => {}
+            Component::Prefix(prefix) => {
+                if let Prefix::UNC(server, share)
+                | Prefix::VerbatimUNC(server, share) = prefix.kind()
+                {
+                    for part in [server, share] {
+                        if part == ".." {
+                            normalized.pop();
+                        } else if !part.is_empty() && part != "." {
+                            normalized.push(part);
+                        }
+                    }
+                }
+            }
+            Component::CurDir | Component::RootDir => {}
         }
     }
     normalized

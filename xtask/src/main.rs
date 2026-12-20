@@ -123,19 +123,27 @@ fn run_command(cmd: &mut Command) -> Result<()> {
     Ok(())
 }
 
+#[cfg(not(unix))]
+#[allow(clippy::permissions_set_readonly_false)]
+fn clear_readonly(path: &Path) {
+    // On Windows/non-Unix, `set_readonly(false)` only clears the read-only
+    // attribute and does not grant world-write permissions.
+    if let Ok(meta) = fs::metadata(path) {
+        let mut perms = meta.permissions();
+        if perms.readonly() {
+            perms.set_readonly(false);
+            let _ = fs::set_permissions(path, perms);
+        }
+    }
+}
+
 struct TempFileGuard(Option<PathBuf>);
 
 impl Drop for TempFileGuard {
     fn drop(&mut self) {
         if let Some(path) = self.0.take() {
-            #[cfg(windows)]
-            if let Ok(meta) = fs::metadata(&path) {
-                let mut perms = meta.permissions();
-                if perms.readonly() {
-                    perms.set_readonly(false);
-                    let _ = fs::set_permissions(&path, perms);
-                }
-            }
+            #[cfg(not(unix))]
+            clear_readonly(&path);
             let _ = fs::remove_file(path);
         }
     }
@@ -225,13 +233,7 @@ fn copy(src: &Path, dest: &Path) -> Result<u64> {
     {
         if let Err(err) = fs::rename(&tmp_path, dest) {
             if dest.exists() {
-                if let Ok(meta) = fs::metadata(dest) {
-                    let mut perms = meta.permissions();
-                    if perms.readonly() {
-                        perms.set_readonly(false);
-                        let _ = fs::set_permissions(dest, perms);
-                    }
-                }
+                clear_readonly(dest);
                 fs::remove_file(dest).with_context(|| {
                     format!("Failed to remove existing {}", dest.display())
                 })?;
@@ -987,11 +989,7 @@ mod tests {
         assert_eq!(fs::read(&dest).unwrap(), b"existing-binary");
 
         #[cfg(not(unix))]
-        {
-            let mut perms = fs::metadata(&dest).unwrap().permissions();
-            perms.set_readonly(false);
-            fs::set_permissions(&dest, perms).unwrap();
-        }
+        clear_readonly(&dest);
         fs::remove_dir_all(&base).unwrap();
     }
 
@@ -1034,12 +1032,8 @@ mod tests {
 
         #[cfg(not(unix))]
         {
-            let mut perms = fs::metadata(&dest).unwrap().permissions();
-            perms.set_readonly(false);
-            fs::set_permissions(&dest, perms).unwrap();
-            let mut perms = fs::metadata(&src).unwrap().permissions();
-            perms.set_readonly(false);
-            fs::set_permissions(&src, perms).unwrap();
+            clear_readonly(&dest);
+            clear_readonly(&src);
         }
         fs::remove_dir_all(&base).unwrap();
     }
