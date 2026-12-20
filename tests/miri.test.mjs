@@ -518,247 +518,235 @@ function createMiriEnv(options = {}) {
   return { document, timers, fetchCalls, context, window: windowObj };
 }
 
-test(
-  "makeButton sets type=button, clones <template> without innerHTML",
-  () => {
-    // 1. Valid <template> cloning without innerHTML
-    const env1 = createMiriEnv();
-    const { pre } = createPlayground(env1.document);
-    const bugTpl = addTemplate(env1.document, "fa-bug", "svg");
-    addTemplate(env1.document, "fa-gauge-high", "svg");
+test("makeButton sets type=button, clones <template> without innerHTML", () => {
+  // 1. Valid <template> cloning without innerHTML
+  const env1 = createMiriEnv();
+  const { pre } = createPlayground(env1.document);
+  const bugTpl = addTemplate(env1.document, "fa-bug", "svg");
+  addTemplate(env1.document, "fa-gauge-high", "svg");
 
-    vm.runInContext(miriSource, env1.context);
+  vm.runInContext(miriSource, env1.context);
 
-    const miriBtn = pre.querySelector(".miri-button");
-    const releaseBtn = pre.querySelector(".release-button");
-    assert.ok(miriBtn);
-    assert.ok(releaseBtn);
-    assert.equal(miriBtn.type, "button");
-    assert.equal(releaseBtn.type, "button");
-    assert.equal(miriBtn.innerHTMLWrites, 0);
-    assert.equal(releaseBtn.innerHTMLWrites, 0);
-    assert.equal(miriBtn.children.length, 1);
-    assert.equal(miriBtn.children[0].tagName, "SVG");
-    assert.notEqual(miriBtn.children[0], bugTpl.content.children[0]);
+  const miriBtn = pre.querySelector(".miri-button");
+  const releaseBtn = pre.querySelector(".release-button");
+  assert.ok(miriBtn);
+  assert.ok(releaseBtn);
+  assert.equal(miriBtn.type, "button");
+  assert.equal(releaseBtn.type, "button");
+  assert.equal(miriBtn.innerHTMLWrites, 0);
+  assert.equal(releaseBtn.innerHTMLWrites, 0);
+  assert.equal(miriBtn.children.length, 1);
+  assert.equal(miriBtn.children[0].tagName, "SVG");
+  assert.notEqual(miriBtn.children[0], bugTpl.content.children[0]);
 
-    // 2. Missing template and shadowed non-<template> fall back to textContent
-    const env2 = createMiriEnv();
-    // Earlier non-<template> element with id="fa-bug" and spoofed .content
-    const shadower = env2.document.createElement("div");
-    shadower.id = "fa-bug";
-    shadower._rawInnerHTML = '<img src=x onerror="alert(1)">';
-    shadower.content = new DocumentFragment();
-    shadower.content.append(env2.document.createElement("script"));
-    env2.document.body.append(shadower);
-    // Real template later in document (shadowed by earlier div)
-    addTemplate(env2.document, "fa-bug", "svg");
-    // Note: fa-gauge-high is completely missing
-    const { pre: pre2 } = createPlayground(env2.document);
+  // 2. Missing template and shadowed non-<template> fall back to textContent
+  const env2 = createMiriEnv();
+  // Earlier non-<template> element with id="fa-bug" and spoofed .content
+  const shadower = env2.document.createElement("div");
+  shadower.id = "fa-bug";
+  shadower._rawInnerHTML = '<img src=x onerror="alert(1)">';
+  shadower.content = new DocumentFragment();
+  shadower.content.append(env2.document.createElement("script"));
+  env2.document.body.append(shadower);
+  // Real template later in document (shadowed by earlier div)
+  addTemplate(env2.document, "fa-bug", "svg");
+  // Note: fa-gauge-high is completely missing
+  const { pre: pre2 } = createPlayground(env2.document);
 
-    // Verify fallback preserves HTML metacharacters as plain text
-    const metacharTitle = 'Run <opt> & "fast"';
-    const patchedSource = miriSource.replace(
-      '"Run with optimizations"',
-      JSON.stringify(metacharTitle),
-    );
-    vm.runInContext(patchedSource, env2.context);
+  // Verify fallback preserves HTML metacharacters as plain text
+  const metacharTitle = 'Run <opt> & "fast"';
+  const patchedSource = miriSource.replace(
+    '"Run with optimizations"',
+    JSON.stringify(metacharTitle),
+  );
+  vm.runInContext(patchedSource, env2.context);
 
-    const shadowedBtn = pre2.querySelector(".miri-button");
-    const missingTplBtn = pre2.querySelector(".release-button");
-    assert.equal(shadowedBtn.type, "button");
-    assert.equal(shadowedBtn.children.length, 0);
-    assert.equal(shadowedBtn.innerHTMLWrites, 0);
-    assert.equal(shadowedBtn.textContent, "Run with Miri (Tree Borrows)");
+  const shadowedBtn = pre2.querySelector(".miri-button");
+  const missingTplBtn = pre2.querySelector(".release-button");
+  assert.equal(shadowedBtn.type, "button");
+  assert.equal(shadowedBtn.children.length, 0);
+  assert.equal(shadowedBtn.innerHTMLWrites, 0);
+  assert.equal(shadowedBtn.textContent, "Run with Miri (Tree Borrows)");
 
-    assert.equal(missingTplBtn.type, "button");
-    assert.equal(missingTplBtn.children.length, 0);
-    assert.equal(missingTplBtn.innerHTMLWrites, 0);
-    assert.equal(missingTplBtn.textContent, metacharTitle);
-  },
-);
+  assert.equal(missingTplBtn.type, "button");
+  assert.equal(missingTplBtn.children.length, 0);
+  assert.equal(missingTplBtn.innerHTMLWrites, 0);
+  assert.equal(missingTplBtn.textContent, metacharTitle);
+});
 
-test(
-  "fetchWithTimeout sets omit/no-referrer, AbortSignal, timers, HTTP 502",
-  async () => {
-    // 1. Success path: credentials, referrerPolicy, signal, timer, exact URLs
-    let nextResponse = () =>
-      Promise.resolve({
-        ok: true,
-        status: 200,
-        json: () => Promise.resolve({ stdout: "ok\n", stderr: "" }),
-      });
-    const env = createMiriEnv({
-      fetch: (url, init) => nextResponse(url, init),
+test("fetchWithTimeout sets omit/no-referrer, AbortSignal, timers, HTTP 502", async () => {
+  // 1. Success path: credentials, referrerPolicy, signal, timer, exact URLs
+  let nextResponse = () =>
+    Promise.resolve({
+      ok: true,
+      status: 200,
+      json: () => Promise.resolve({ stdout: "ok\n", stderr: "" }),
     });
-    const { pre } = createPlayground(env.document);
-    vm.runInContext(miriSource, env.context);
+  const env = createMiriEnv({
+    fetch: (url, init) => nextResponse(url, init),
+  });
+  const { pre } = createPlayground(env.document);
+  vm.runInContext(miriSource, env.context);
 
-    const miriBtn = pre.querySelector(".miri-button");
-    const releaseBtn = pre.querySelector(".release-button");
+  const miriBtn = pre.querySelector(".miri-button");
+  const releaseBtn = pre.querySelector(".release-button");
 
-    miriBtn.click();
-    await flushMicrotasks();
+  miriBtn.click();
+  await flushMicrotasks();
 
-    assert.equal(env.fetchCalls.length, 1);
-    assert.equal(env.fetchCalls[0].url, "https://play.rust-lang.org/miri");
-    assert.equal(env.fetchCalls[0].init.credentials, "omit");
-    assert.equal(env.fetchCalls[0].init.referrerPolicy, "no-referrer");
-    assert.ok(env.fetchCalls[0].init.signal instanceof AbortSignal);
-    assert.equal(env.fetchCalls[0].init.signal.aborted, false);
-    assert.equal(env.timers.timers.get(1).cleared, true);
+  assert.equal(env.fetchCalls.length, 1);
+  assert.equal(env.fetchCalls[0].url, "https://play.rust-lang.org/miri");
+  assert.equal(env.fetchCalls[0].init.credentials, "omit");
+  assert.equal(env.fetchCalls[0].init.referrerPolicy, "no-referrer");
+  assert.ok(env.fetchCalls[0].init.signal instanceof AbortSignal);
+  assert.equal(env.fetchCalls[0].init.signal.aborted, false);
+  assert.equal(env.timers.timers.get(1).cleared, true);
 
-    releaseBtn.click();
-    await flushMicrotasks();
+  releaseBtn.click();
+  await flushMicrotasks();
 
-    assert.equal(env.fetchCalls.length, 2);
-    assert.equal(env.fetchCalls[1].url, "https://play.rust-lang.org/execute");
-    assert.equal(env.fetchCalls[1].init.credentials, "omit");
-    assert.equal(env.fetchCalls[1].init.referrerPolicy, "no-referrer");
-    assert.equal(env.timers.timers.get(2).cleared, true);
+  assert.equal(env.fetchCalls.length, 2);
+  assert.equal(env.fetchCalls[1].url, "https://play.rust-lang.org/execute");
+  assert.equal(env.fetchCalls[1].init.credentials, "omit");
+  assert.equal(env.fetchCalls[1].init.referrerPolicy, "no-referrer");
+  assert.equal(env.timers.timers.get(2).cleared, true);
 
-    // 2. HTTP 502 error removes result-no-output and clears timer
-    const stdoutEl = pre.querySelector(".result.stdout");
-    stdoutEl.classList.add("result-no-output");
-    nextResponse = () =>
-      Promise.resolve({
-        ok: false,
-        status: 502,
-        json: () => Promise.resolve({}),
-      });
+  // 2. HTTP 502 error removes result-no-output and clears timer
+  const stdoutEl = pre.querySelector(".result.stdout");
+  stdoutEl.classList.add("result-no-output");
+  nextResponse = () =>
+    Promise.resolve({
+      ok: false,
+      status: 502,
+      json: () => Promise.resolve({}),
+    });
 
-    miriBtn.click();
-    await flushMicrotasks();
+  miriBtn.click();
+  await flushMicrotasks();
 
-    assert.equal(stdoutEl.textContent, "Playground Communication: HTTP 502");
-    assert.equal(stdoutEl.classList.contains("result-no-output"), false);
-    assert.equal(env.timers.timers.get(3).cleared, true);
+  assert.equal(stdoutEl.textContent, "Playground Communication: HTTP 502");
+  assert.equal(stdoutEl.classList.contains("result-no-output"), false);
+  assert.equal(env.timers.timers.get(3).cleared, true);
 
-    // 3. Timeout aborts AbortSignal and surfaces timeout message
-    const pending = createDeferred();
-    nextResponse = (_url, init) => {
-      init.signal.addEventListener("abort", () => {
-        pending.reject(new Error("aborted"));
-      });
-      return pending.promise;
-    };
-    stdoutEl.classList.add("result-no-output");
+  // 3. Timeout aborts AbortSignal and surfaces timeout message
+  const pending = createDeferred();
+  nextResponse = (_url, init) => {
+    init.signal.addEventListener("abort", () => {
+      pending.reject(new Error("aborted"));
+    });
+    return pending.promise;
+  };
+  stdoutEl.classList.add("result-no-output");
 
-    miriBtn.click();
-    const timeoutCall = env.fetchCalls[3];
-    assert.equal(timeoutCall.init.signal.aborted, false);
-    env.timers.triggerAll();
-    await flushMicrotasks();
+  miriBtn.click();
+  const timeoutCall = env.fetchCalls[3];
+  assert.equal(timeoutCall.init.signal.aborted, false);
+  env.timers.triggerAll();
+  await flushMicrotasks();
 
-    assert.equal(timeoutCall.init.signal.aborted, true);
-    assert.equal(stdoutEl.textContent, "Playground Communication: timeout");
-    assert.equal(stdoutEl.classList.contains("result-no-output"), false);
-    assert.equal(env.timers.timers.get(4).cleared, true);
-  },
-);
+  assert.equal(timeoutCall.init.signal.aborted, true);
+  assert.equal(stdoutEl.textContent, "Playground Communication: timeout");
+  assert.equal(stdoutEl.classList.contains("result-no-output"), false);
+  assert.equal(env.timers.timers.get(4).cleared, true);
+});
 
-test(
-  "malformed JSON responses are handled cleanly without throwing",
-  async () => {
-    const cases = [
-      {
-        payload: null,
-        expectedStdout: "Playground Communication: Invalid playground response",
-        expectNoOutputClass: false,
-      },
-      {
-        payload: {},
-        expectedStdout: "No output",
-        expectNoOutputClass: true,
-      },
-      {
-        payload: { error: { bad: 1 } },
-        expectedStdout: "No output",
-        expectNoOutputClass: true,
-      },
-      {
-        payload: { stdout: 123, stderr: null },
-        expectedStdout: "No output",
-        expectNoOutputClass: true,
-      },
-    ];
+test("malformed JSON responses are handled cleanly without throwing", async () => {
+  const cases = [
+    {
+      payload: null,
+      expectedStdout: "Playground Communication: Invalid playground response",
+      expectNoOutputClass: false,
+    },
+    {
+      payload: {},
+      expectedStdout: "No output",
+      expectNoOutputClass: true,
+    },
+    {
+      payload: { error: { bad: 1 } },
+      expectedStdout: "No output",
+      expectNoOutputClass: true,
+    },
+    {
+      payload: { stdout: 123, stderr: null },
+      expectedStdout: "No output",
+      expectNoOutputClass: true,
+    },
+  ];
 
-    for (const tc of cases) {
-      const env = createMiriEnv({
-        fetch: () =>
-          Promise.resolve({
-            ok: true,
-            status: 200,
-            json: () => Promise.resolve(tc.payload),
-          }),
-      });
-      const { pre } = createPlayground(env.document);
-      vm.runInContext(miriSource, env.context);
-
-      pre.querySelector(".miri-button").click();
-      await flushMicrotasks();
-
-      const stdout = pre.querySelector(".result.stdout");
-      const stderr = pre.querySelector(".result.stderr");
-      assert.equal(stdout.textContent, tc.expectedStdout);
-      assert.equal(
-        stdout.classList.contains("result-no-output"),
-        tc.expectNoOutputClass,
-      );
-      assert.equal(stderr.classList.contains("hidden"), true);
-      assert.equal(stdout.innerTextWrites, 0);
-      assert.equal(stderr.innerTextWrites, 0);
-    }
-  },
-);
-
-test(
-  "stderr regex stays linear (< 50ms) and trims Cargo/Miri header",
-  async () => {
-    const adversarial =
-      "  Compiling" + " Finished".repeat(2000) + " Running".repeat(2000);
-    const normal =
-      "   Compiling playground v0.0.1 (/playground)\n" +
-      "    Finished `dev` profile [unoptimized + debuginfo] " +
-      "target(s) in 0.25s\n" +
-      "     Running `/playground/bin/cargo-miri runner " +
-      "target/miri/playground`\n" +
-      "error: Undefined Behavior: dangling pointer\n";
-
-    let currentStderr = adversarial;
+  for (const tc of cases) {
     const env = createMiriEnv({
       fetch: () =>
         Promise.resolve({
           ok: true,
           status: 200,
-          json: () => Promise.resolve({ stdout: "", stderr: currentStderr }),
+          json: () => Promise.resolve(tc.payload),
         }),
     });
     const { pre } = createPlayground(env.document);
     vm.runInContext(miriSource, env.context);
-    const miriBtn = pre.querySelector(".miri-button");
 
-    const start = performance.now();
-    miriBtn.click();
+    pre.querySelector(".miri-button").click();
     await flushMicrotasks();
-    const elapsedMs = performance.now() - start;
 
-    assert.ok(
-      elapsedMs < 50,
-      `Adversarial stderr took ${elapsedMs.toFixed(2)}ms (expected < 50ms)`,
-    );
+    const stdout = pre.querySelector(".result.stdout");
     const stderr = pre.querySelector(".result.stderr");
-    assert.equal(stderr.textContent, adversarial);
-    assert.equal(stderr.classList.contains("hidden"), false);
-
-    currentStderr = normal;
-    miriBtn.click();
-    await flushMicrotasks();
+    assert.equal(stdout.textContent, tc.expectedStdout);
     assert.equal(
-      stderr.textContent,
-      "error: Undefined Behavior: dangling pointer\n",
+      stdout.classList.contains("result-no-output"),
+      tc.expectNoOutputClass,
     );
-  },
-);
+    assert.equal(stderr.classList.contains("hidden"), true);
+    assert.equal(stdout.innerTextWrites, 0);
+    assert.equal(stderr.innerTextWrites, 0);
+  }
+});
+
+test("stderr regex stays linear (< 50ms) and trims Cargo/Miri header", async () => {
+  const adversarial =
+    "  Compiling" + " Finished".repeat(2000) + " Running".repeat(2000);
+  const normal =
+    "   Compiling playground v0.0.1 (/playground)\n" +
+    "    Finished `dev` profile [unoptimized + debuginfo] " +
+    "target(s) in 0.25s\n" +
+    "     Running `/playground/bin/cargo-miri runner " +
+    "target/miri/playground`\n" +
+    "error: Undefined Behavior: dangling pointer\n";
+
+  let currentStderr = adversarial;
+  const env = createMiriEnv({
+    fetch: () =>
+      Promise.resolve({
+        ok: true,
+        status: 200,
+        json: () => Promise.resolve({ stdout: "", stderr: currentStderr }),
+      }),
+  });
+  const { pre } = createPlayground(env.document);
+  vm.runInContext(miriSource, env.context);
+  const miriBtn = pre.querySelector(".miri-button");
+
+  const start = performance.now();
+  miriBtn.click();
+  await flushMicrotasks();
+  const elapsedMs = performance.now() - start;
+
+  assert.ok(
+    elapsedMs < 50,
+    `Adversarial stderr took ${elapsedMs.toFixed(2)}ms (expected < 50ms)`,
+  );
+  const stderr = pre.querySelector(".result.stderr");
+  assert.equal(stderr.textContent, adversarial);
+  assert.equal(stderr.classList.contains("hidden"), false);
+
+  currentStderr = normal;
+  miriBtn.click();
+  await flushMicrotasks();
+  assert.equal(
+    stderr.textContent,
+    "error: Undefined Behavior: dangling pointer\n",
+  );
+});
 
 test("Miri hints appear only for /miri and not for /execute", async () => {
   let stderrPayload = "";
@@ -810,415 +798,396 @@ test("Miri hints appear only for /miri and not for /execute", async () => {
   assert.equal(pre.querySelector(".result.stderr").textContent, stderrPayload);
 });
 
-test(
-  "superseded slow /miri request is aborted and ignored",
-  async () => {
-    const slowMiri = createDeferred();
-    const fastExec = createDeferred();
-    let callIndex = 0;
+test("superseded slow /miri request is aborted and ignored", async () => {
+  const slowMiri = createDeferred();
+  const fastExec = createDeferred();
+  let callIndex = 0;
 
-    const env = createMiriEnv({
-      fetch: () => {
-        callIndex += 1;
-        return callIndex === 1 ? slowMiri.promise : fastExec.promise;
-      },
-    });
-    const { pre, playButton } = createPlayground(env.document);
-    let playClicked = 0;
-    playButton.addEventListener("click", () => {
-      playClicked += 1;
-      const stdout = pre.querySelector(".result.stdout");
-      if (stdout) {
-        stdout.textContent = "book.js play output";
-      }
-    });
-
-    vm.runInContext(miriSource, env.context);
-    const miriBtn = pre.querySelector(".miri-button");
-    const releaseBtn = pre.querySelector(".release-button");
-
-    // 1. Slow /miri superseded by fast /execute
-    miriBtn.click();
-    const firstSignal = env.fetchCalls[0].init.signal;
-    assert.equal(firstSignal.aborted, false);
-
-    releaseBtn.click();
-    assert.equal(firstSignal.aborted, true);
-
-    fastExec.resolve({
-      ok: true,
-      status: 200,
-      json: () =>
-        Promise.resolve({ stdout: "fast release output\n", stderr: "" }),
-    });
-    await flushMicrotasks();
-
+  const env = createMiriEnv({
+    fetch: () => {
+      callIndex += 1;
+      return callIndex === 1 ? slowMiri.promise : fastExec.promise;
+    },
+  });
+  const { pre, playButton } = createPlayground(env.document);
+  let playClicked = 0;
+  playButton.addEventListener("click", () => {
+    playClicked += 1;
     const stdout = pre.querySelector(".result.stdout");
-    assert.equal(stdout.textContent, "fast release output\n");
+    if (stdout) {
+      stdout.textContent = "book.js play output";
+    }
+  });
 
-    // Late slow /miri resolution must not overwrite fast /execute output
-    slowMiri.resolve({
-      ok: true,
-      status: 200,
-      json: () =>
-        Promise.resolve({ stdout: "stale miri output\n", stderr: "stale err" }),
-    });
-    await flushMicrotasks();
-    assert.equal(stdout.textContent, "fast release output\n");
-    assert.equal(
-      pre.querySelector(".result.stderr").classList.contains("hidden"),
-      true,
-    );
+  vm.runInContext(miriSource, env.context);
+  const miriBtn = pre.querySelector(".miri-button");
+  const releaseBtn = pre.querySelector(".release-button");
 
-    // 2. Clicking .play-button aborts pending /miri without swallowing click
-    const pendingMiri2 = createDeferred();
-    callIndex = 0;
-    env.context.fetch = (url, init) => {
-      env.fetchCalls.push({ url, init });
-      return pendingMiri2.promise;
-    };
+  // 1. Slow /miri superseded by fast /execute
+  miriBtn.click();
+  const firstSignal = env.fetchCalls[0].init.signal;
+  assert.equal(firstSignal.aborted, false);
 
-    miriBtn.click();
-    const miri2Signal = env.fetchCalls[env.fetchCalls.length - 1].init.signal;
-    assert.equal(miri2Signal.aborted, false);
+  releaseBtn.click();
+  assert.equal(firstSignal.aborted, true);
 
-    playButton.click();
-    assert.equal(playClicked, 1);
-    assert.equal(miri2Signal.aborted, true);
-    assert.equal(stdout.textContent, "book.js play output");
+  fastExec.resolve({
+    ok: true,
+    status: 200,
+    json: () =>
+      Promise.resolve({ stdout: "fast release output\n", stderr: "" }),
+  });
+  await flushMicrotasks();
 
-    pendingMiri2.resolve({
-      ok: true,
-      status: 200,
-      json: () => Promise.resolve({ stdout: "should be ignored", stderr: "" }),
-    });
-    await flushMicrotasks();
-    assert.equal(stdout.textContent, "book.js play output");
-  },
-);
+  const stdout = pre.querySelector(".result.stdout");
+  assert.equal(stdout.textContent, "fast release output\n");
 
-test(
-  "missing <code>, playground_text, and #speaker-notes-open do not throw",
-  () => {
-    // Missing <code> inside .playground
-    const env1 = createMiriEnv();
-    const { pre: noCodePre } = createPlayground(env1.document, {
-      withCode: false,
-    });
-    assert.doesNotThrow(() => vm.runInContext(miriSource, env1.context));
-    assert.equal(noCodePre.querySelector(".miri-button"), null);
-    assert.equal(noCodePre.querySelector(".release-button"), null);
+  // Late slow /miri resolution must not overwrite fast /execute output
+  slowMiri.resolve({
+    ok: true,
+    status: 200,
+    json: () =>
+      Promise.resolve({ stdout: "stale miri output\n", stderr: "stale err" }),
+  });
+  await flushMicrotasks();
+  assert.equal(stdout.textContent, "fast release output\n");
+  assert.equal(
+    pre.querySelector(".result.stderr").classList.contains("hidden"),
+    true,
+  );
 
-    // Missing playground_text global
-    const env2 = createMiriEnv({ includePlaygroundText: false });
-    const { pre: noHelperPre } = createPlayground(env2.document);
-    assert.doesNotThrow(() => vm.runInContext(miriSource, env2.context));
-    assert.doesNotThrow(() =>
-      noHelperPre.querySelector(".miri-button").click(),
-    );
-    assert.doesNotThrow(() =>
-      noHelperPre.querySelector(".release-button").click(),
-    );
-    assert.equal(env2.fetchCalls.length, 0);
+  // 2. Clicking .play-button aborts pending /miri without swallowing click
+  const pendingMiri2 = createDeferred();
+  callIndex = 0;
+  env.context.fetch = (url, init) => {
+    env.fetchCalls.push({ url, init });
+    return pendingMiri2.promise;
+  };
 
-    // #speaker-notes-open early-returns
-    const env3 = createMiriEnv({ hash: "#speaker-notes-open" });
-    const { pre: notesPre } = createPlayground(env3.document);
-    assert.doesNotThrow(() => vm.runInContext(miriSource, env3.context));
-    assert.equal(notesPre.querySelector(".miri-button"), null);
-    assert.equal(notesPre.querySelector(".release-button"), null);
-  },
-);
+  miriBtn.click();
+  const miri2Signal = env.fetchCalls[env.fetchCalls.length - 1].init.signal;
+  assert.equal(miri2Signal.aborted, false);
 
-test(
-  "stdout with <script> and newlines uses textContent with zero child nodes",
-  async () => {
-    const payload = "<script>alert(1)</script>\nline 2\nline 3";
-    const env = createMiriEnv({
-      fetch: () =>
-        Promise.resolve({
-          ok: true,
-          status: 200,
-          json: () => Promise.resolve({ stdout: payload, stderr: "" }),
-        }),
-    });
-    const { pre } = createPlayground(env.document);
-    vm.runInContext(miriSource, env.context);
+  playButton.click();
+  assert.equal(playClicked, 1);
+  assert.equal(miri2Signal.aborted, true);
+  assert.equal(stdout.textContent, "book.js play output");
 
-    pre.querySelector(".miri-button").click();
-    await flushMicrotasks();
+  pendingMiri2.resolve({
+    ok: true,
+    status: 200,
+    json: () => Promise.resolve({ stdout: "should be ignored", stderr: "" }),
+  });
+  await flushMicrotasks();
+  assert.equal(stdout.textContent, "book.js play output");
+});
 
-    const stdout = pre.querySelector(".result.stdout");
-    assert.equal(stdout.textContent, payload);
-    assert.equal(stdout.children.length, 0);
-    assert.equal(stdout.innerTextWrites, 0);
-    assert.equal(stdout.innerHTMLWrites, 0);
-    assert.equal(stdout.classList.contains("result-no-output"), false);
-  },
-);
+test("missing <code>, playground_text, and #speaker-notes-open do not throw", () => {
+  // Missing <code> inside .playground
+  const env1 = createMiriEnv();
+  const { pre: noCodePre } = createPlayground(env1.document, {
+    withCode: false,
+  });
+  assert.doesNotThrow(() => vm.runInContext(miriSource, env1.context));
+  assert.equal(noCodePre.querySelector(".miri-button"), null);
+  assert.equal(noCodePre.querySelector(".release-button"), null);
 
-test(
-  "book.js run_rust_code clears result-no-output and ignores stale responses",
-  async () => {
-    const document = new FakeDocument();
-    const timers = createFakeTimers();
-    const pre = document.createElement("pre");
-    pre.className = "playground";
-    const code = document.createElement("code");
-    code.className = "language-rust";
-    code.textContent = "fn main() {}";
-    pre.append(code);
-    document.body.append(pre);
-    addTemplate(document, "fa-play", "svg");
+  // Missing playground_text global
+  const env2 = createMiriEnv({ includePlaygroundText: false });
+  const { pre: noHelperPre } = createPlayground(env2.document);
+  assert.doesNotThrow(() => vm.runInContext(miriSource, env2.context));
+  assert.doesNotThrow(() => noHelperPre.querySelector(".miri-button").click());
+  assert.doesNotThrow(() =>
+    noHelperPre.querySelector(".release-button").click(),
+  );
+  assert.equal(env2.fetchCalls.length, 0);
 
-    const req1 = createDeferred();
-    const req2 = createDeferred();
-    const req3 = createDeferred();
-    const executeCalls = [];
+  // #speaker-notes-open early-returns
+  const env3 = createMiriEnv({ hash: "#speaker-notes-open" });
+  const { pre: notesPre } = createPlayground(env3.document);
+  assert.doesNotThrow(() => vm.runInContext(miriSource, env3.context));
+  assert.equal(notesPre.querySelector(".miri-button"), null);
+  assert.equal(notesPre.querySelector(".release-button"), null);
+});
 
-    const fetchMock = (url, init) => {
-      if (url.endsWith("/meta/crates")) {
-        return Promise.resolve({
-          ok: true,
-          status: 200,
-          json: () => Promise.resolve({ crates: [] }),
-        });
-      }
-      executeCalls.push({ url, init });
-      if (executeCalls.length === 1) return req1.promise;
-      if (executeCalls.length === 2) return req2.promise;
-      return req3.promise;
-    };
+test("stdout with <script> and newlines uses textContent with zero child nodes", async () => {
+  const payload = "<script>alert(1)</script>\nline 2\nline 3";
+  const env = createMiriEnv({
+    fetch: () =>
+      Promise.resolve({
+        ok: true,
+        status: 200,
+        json: () => Promise.resolve({ stdout: payload, stderr: "" }),
+      }),
+  });
+  const { pre } = createPlayground(env.document);
+  vm.runInContext(miriSource, env.context);
 
-    const windowObj = {
-      location: {
-        href: "https://google.github.io/comprehensive-rust/index.html",
-        protocol: "https:",
-        origin: "https://google.github.io",
-      },
-      performance: { now: () => 1000 },
-      playground_copyable: false,
-    };
+  pre.querySelector(".miri-button").click();
+  await flushMicrotasks();
 
-    const context = {
-      window: windowObj,
-      document,
-      HTMLTemplateElement,
-      CustomEvent,
-      URL,
-      AbortController,
-      AbortSignal,
-      fetch: fetchMock,
-      setTimeout: timers.setTimeout,
-      clearTimeout: timers.clearTimeout,
-      hljs: { configure() {}, highlightBlock() {} },
-    };
-    vm.createContext(context);
-    vm.runInContext(bookCodeSnippetsSource, context);
-    await flushMicrotasks();
+  const stdout = pre.querySelector(".result.stdout");
+  assert.equal(stdout.textContent, payload);
+  assert.equal(stdout.children.length, 0);
+  assert.equal(stdout.innerTextWrites, 0);
+  assert.equal(stdout.innerHTMLWrites, 0);
+  assert.equal(stdout.classList.contains("result-no-output"), false);
+});
 
-    const playButton = pre.querySelector(".play-button");
-    assert.ok(playButton);
+test("book.js run_rust_code clears result-no-output and ignores stale responses", async () => {
+  const document = new FakeDocument();
+  const timers = createFakeTimers();
+  const pre = document.createElement("pre");
+  pre.className = "playground";
+  const code = document.createElement("code");
+  code.className = "language-rust";
+  code.textContent = "fn main() {}";
+  pre.append(code);
+  document.body.append(pre);
+  addTemplate(document, "fa-play", "svg");
 
-    // Start slow request 1 and verify Running... clears result-no-output
-    playButton.click();
-    const stdout = pre.querySelector(".result.stdout");
-    assert.equal(stdout.textContent, "Running...");
-    assert.equal(stdout.classList.contains("result-no-output"), false);
+  const req1 = createDeferred();
+  const req2 = createDeferred();
+  const req3 = createDeferred();
+  const executeCalls = [];
 
-    // Supersede with request 2 after simulating a prior result-no-output state
-    stdout.classList.add("result-no-output");
-    playButton.click();
-    assert.equal(executeCalls.length, 2);
-    assert.equal(executeCalls[0].init.signal.aborted, true);
-    assert.equal(stdout.classList.contains("result-no-output"), false);
+  const fetchMock = (url, init) => {
+    if (url.endsWith("/meta/crates")) {
+      return Promise.resolve({
+        ok: true,
+        status: 200,
+        json: () => Promise.resolve({ crates: [] }),
+      });
+    }
+    executeCalls.push({ url, init });
+    if (executeCalls.length === 1) return req1.promise;
+    if (executeCalls.length === 2) return req2.promise;
+    return req3.promise;
+  };
 
-    // Fast request 2 resolves with empty stdout -> sets result-no-output
-    req2.resolve({
-      ok: true,
-      status: 200,
-      json: () => Promise.resolve({ stdout: "", stderr: "" }),
-    });
-    await flushMicrotasks();
-    assert.equal(stdout.textContent, "No output");
-    assert.equal(stdout.classList.contains("result-no-output"), true);
+  const windowObj = {
+    location: {
+      href: "https://google.github.io/comprehensive-rust/index.html",
+      protocol: "https:",
+      origin: "https://google.github.io",
+    },
+    performance: { now: () => 1000 },
+    playground_copyable: false,
+  };
 
-    // Late resolution of superseded request 1 must NOT overwrite request 2
-    req1.resolve({
-      ok: true,
-      status: 200,
-      json: () => Promise.resolve({ stdout: "stale book output", stderr: "" }),
-    });
-    await flushMicrotasks();
-    assert.equal(stdout.textContent, "No output");
-    assert.equal(stdout.classList.contains("result-no-output"), true);
+  const context = {
+    window: windowObj,
+    document,
+    HTMLTemplateElement,
+    CustomEvent,
+    URL,
+    AbortController,
+    AbortSignal,
+    fetch: fetchMock,
+    setTimeout: timers.setTimeout,
+    clearTimeout: timers.clearTimeout,
+    hljs: { configure() {}, highlightBlock() {} },
+  };
+  vm.createContext(context);
+  vm.runInContext(bookCodeSnippetsSource, context);
+  await flushMicrotasks();
 
-    // Request 3 fails -> catch removes result-no-output
-    playButton.click();
-    stdout.classList.add("result-no-output");
-    req3.reject(new Error("boom"));
-    await flushMicrotasks();
-    assert.equal(stdout.textContent, "Playground Communication: boom");
-    assert.equal(stdout.classList.contains("result-no-output"), false);
-  },
-);
+  const playButton = pre.querySelector(".play-button");
+  assert.ok(playButton);
 
-test(
-  "book.js and miri.js cancel each other bidirectionally (incl. Ctrl-Enter)",
-  async () => {
-    const document = new FakeDocument();
-    const timers = createFakeTimers();
-    const pre = document.createElement("pre");
-    pre.className = "playground";
-    const code = document.createElement("code");
-    code.className = "language-rust editable";
-    code.textContent = "fn main() {}";
-    pre.append(code);
-    document.body.append(pre);
-    addTemplate(document, "fa-play", "svg");
-    addTemplate(document, "fa-bug", "svg");
-    addTemplate(document, "fa-gauge-high", "svg");
+  // Start slow request 1 and verify Running... clears result-no-output
+  playButton.click();
+  const stdout = pre.querySelector(".result.stdout");
+  assert.equal(stdout.textContent, "Running...");
+  assert.equal(stdout.classList.contains("result-no-output"), false);
 
-    const aceCommands = new Map();
-    const ace = {
-      edit() {
-        return {
-          originalCode: "fn main() {}",
-          getValue: () => "fn main() {}",
-          addEventListener() {},
-          setTheme() {},
-          getSession() {
-            return { setMode() {} };
+  // Supersede with request 2 after simulating a prior result-no-output state
+  stdout.classList.add("result-no-output");
+  playButton.click();
+  assert.equal(executeCalls.length, 2);
+  assert.equal(executeCalls[0].init.signal.aborted, true);
+  assert.equal(stdout.classList.contains("result-no-output"), false);
+
+  // Fast request 2 resolves with empty stdout -> sets result-no-output
+  req2.resolve({
+    ok: true,
+    status: 200,
+    json: () => Promise.resolve({ stdout: "", stderr: "" }),
+  });
+  await flushMicrotasks();
+  assert.equal(stdout.textContent, "No output");
+  assert.equal(stdout.classList.contains("result-no-output"), true);
+
+  // Late resolution of superseded request 1 must NOT overwrite request 2
+  req1.resolve({
+    ok: true,
+    status: 200,
+    json: () => Promise.resolve({ stdout: "stale book output", stderr: "" }),
+  });
+  await flushMicrotasks();
+  assert.equal(stdout.textContent, "No output");
+  assert.equal(stdout.classList.contains("result-no-output"), true);
+
+  // Request 3 fails -> catch removes result-no-output
+  playButton.click();
+  stdout.classList.add("result-no-output");
+  req3.reject(new Error("boom"));
+  await flushMicrotasks();
+  assert.equal(stdout.textContent, "Playground Communication: boom");
+  assert.equal(stdout.classList.contains("result-no-output"), false);
+});
+
+test("book.js and miri.js cancel each other bidirectionally (incl. Ctrl-Enter)", async () => {
+  const document = new FakeDocument();
+  const timers = createFakeTimers();
+  const pre = document.createElement("pre");
+  pre.className = "playground";
+  const code = document.createElement("code");
+  code.className = "language-rust editable";
+  code.textContent = "fn main() {}";
+  pre.append(code);
+  document.body.append(pre);
+  addTemplate(document, "fa-play", "svg");
+  addTemplate(document, "fa-bug", "svg");
+  addTemplate(document, "fa-gauge-high", "svg");
+
+  const aceCommands = new Map();
+  const ace = {
+    edit() {
+      return {
+        originalCode: "fn main() {}",
+        getValue: () => "fn main() {}",
+        addEventListener() {},
+        setTheme() {},
+        getSession() {
+          return { setMode() {} };
+        },
+        setOptions() {},
+        $blockScrolling: Infinity,
+        commands: {
+          addCommand(cmd) {
+            aceCommands.set(cmd.name, cmd.exec);
           },
-          setOptions() {},
-          $blockScrolling: Infinity,
-          commands: {
-            addCommand(cmd) {
-              aceCommands.set(cmd.name, cmd.exec);
-            },
-          },
-        };
-      },
-    };
+        },
+      };
+    },
+  };
 
-    const requests = [];
-    const fetchMock = (url, init) => {
-      if (url.endsWith("/meta/crates")) {
-        return Promise.resolve({
-          ok: true,
-          status: 200,
-          json: () => Promise.resolve({ crates: [] }),
-        });
-      }
-      const deferred = createDeferred();
-      requests.push({ url, init, deferred });
-      return deferred.promise;
-    };
+  const requests = [];
+  const fetchMock = (url, init) => {
+    if (url.endsWith("/meta/crates")) {
+      return Promise.resolve({
+        ok: true,
+        status: 200,
+        json: () => Promise.resolve({ crates: [] }),
+      });
+    }
+    const deferred = createDeferred();
+    requests.push({ url, init, deferred });
+    return deferred.promise;
+  };
 
-    const windowObj = {
-      location: {
-        pathname: "/everyday-unsafe/example.html",
-        hash: "",
-        href:
-          "https://google.github.io/comprehensive-rust/" +
-          "everyday-unsafe/example.html",
-        protocol: "https:",
-        origin: "https://google.github.io",
-      },
-      performance: { now: () => 1000 },
-      playground_copyable: false,
-      ace,
-    };
+  const windowObj = {
+    location: {
+      pathname: "/everyday-unsafe/example.html",
+      hash: "",
+      href:
+        "https://google.github.io/comprehensive-rust/" +
+        "everyday-unsafe/example.html",
+      protocol: "https:",
+      origin: "https://google.github.io",
+    },
+    performance: { now: () => 1000 },
+    playground_copyable: false,
+    ace,
+  };
 
-    const context = {
-      window: windowObj,
-      document,
-      HTMLTemplateElement,
-      CustomEvent,
-      URL,
-      AbortController,
-      AbortSignal,
-      MutationObserver: class {
-        observe() {}
-      },
-      fetch: fetchMock,
-      setTimeout: timers.setTimeout,
-      clearTimeout: timers.clearTimeout,
-      hljs: { configure() {}, highlightBlock() {} },
-    };
-    vm.createContext(context);
-    vm.runInContext(bookCodeSnippetsSource, context);
-    vm.runInContext(miriSource, context);
-    await flushMicrotasks();
+  const context = {
+    window: windowObj,
+    document,
+    HTMLTemplateElement,
+    CustomEvent,
+    URL,
+    AbortController,
+    AbortSignal,
+    MutationObserver: class {
+      observe() {}
+    },
+    fetch: fetchMock,
+    setTimeout: timers.setTimeout,
+    clearTimeout: timers.clearTimeout,
+    hljs: { configure() {}, highlightBlock() {} },
+  };
+  vm.createContext(context);
+  vm.runInContext(bookCodeSnippetsSource, context);
+  vm.runInContext(miriSource, context);
+  await flushMicrotasks();
 
-    const playButton = pre.querySelector(".play-button");
-    const miriButton = pre.querySelector(".miri-button");
-    assert.ok(playButton);
-    assert.ok(miriButton);
-    assert.ok(aceCommands.has("run"));
+  const playButton = pre.querySelector(".play-button");
+  const miriButton = pre.querySelector(".miri-button");
+  assert.ok(playButton);
+  assert.ok(miriButton);
+  assert.ok(aceCommands.has("run"));
 
-    // 1. book.js slow /execute superseded by miri.js click
-    playButton.click();
-    assert.equal(requests.length, 1);
-    const bookReq = requests[0];
-    assert.equal(bookReq.init.signal.aborted, false);
+  // 1. book.js slow /execute superseded by miri.js click
+  playButton.click();
+  assert.equal(requests.length, 1);
+  const bookReq = requests[0];
+  assert.equal(bookReq.init.signal.aborted, false);
 
-    miriButton.click();
-    assert.equal(requests.length, 2);
-    const miriReq1 = requests[1];
-    assert.equal(bookReq.init.signal.aborted, true);
-    assert.equal(miriReq1.init.signal.aborted, false);
+  miriButton.click();
+  assert.equal(requests.length, 2);
+  const miriReq1 = requests[1];
+  assert.equal(bookReq.init.signal.aborted, true);
+  assert.equal(miriReq1.init.signal.aborted, false);
 
-    miriReq1.deferred.resolve({
-      ok: true,
-      status: 200,
-      json: () => Promise.resolve({ stdout: "miri won", stderr: "" }),
-    });
-    await flushMicrotasks();
-    const stdout = pre.querySelector(".result.stdout");
-    assert.equal(stdout.textContent, "miri won");
+  miriReq1.deferred.resolve({
+    ok: true,
+    status: 200,
+    json: () => Promise.resolve({ stdout: "miri won", stderr: "" }),
+  });
+  await flushMicrotasks();
+  const stdout = pre.querySelector(".result.stdout");
+  assert.equal(stdout.textContent, "miri won");
 
-    bookReq.deferred.resolve({
-      ok: true,
-      status: 200,
-      json: () => Promise.resolve({ stdout: "stale book", stderr: "" }),
-    });
-    await flushMicrotasks();
-    assert.equal(stdout.textContent, "miri won");
+  bookReq.deferred.resolve({
+    ok: true,
+    status: 200,
+    json: () => Promise.resolve({ stdout: "stale book", stderr: "" }),
+  });
+  await flushMicrotasks();
+  assert.equal(stdout.textContent, "miri won");
 
-    // 2. miri.js slow /miri superseded by book.js Ctrl-Enter (no button click)
-    miriButton.click();
-    assert.equal(requests.length, 3);
-    const miriReq2 = requests[2];
-    assert.equal(miriReq2.init.signal.aborted, false);
+  // 2. miri.js slow /miri superseded by book.js Ctrl-Enter (no button click)
+  miriButton.click();
+  assert.equal(requests.length, 3);
+  const miriReq2 = requests[2];
+  assert.equal(miriReq2.init.signal.aborted, false);
 
-    aceCommands.get("run")();
-    assert.equal(requests.length, 4);
-    const bookReq2 = requests[3];
-    assert.equal(miriReq2.init.signal.aborted, true);
-    assert.equal(bookReq2.init.signal.aborted, false);
+  aceCommands.get("run")();
+  assert.equal(requests.length, 4);
+  const bookReq2 = requests[3];
+  assert.equal(miriReq2.init.signal.aborted, true);
+  assert.equal(bookReq2.init.signal.aborted, false);
 
-    bookReq2.deferred.resolve({
-      ok: true,
-      status: 200,
-      json: () => Promise.resolve({ stdout: "ctrl-enter won", stderr: "" }),
-    });
-    await flushMicrotasks();
-    assert.equal(stdout.textContent, "ctrl-enter won");
+  bookReq2.deferred.resolve({
+    ok: true,
+    status: 200,
+    json: () => Promise.resolve({ stdout: "ctrl-enter won", stderr: "" }),
+  });
+  await flushMicrotasks();
+  assert.equal(stdout.textContent, "ctrl-enter won");
 
-    miriReq2.deferred.resolve({
-      ok: true,
-      status: 200,
-      json: () => Promise.resolve({ stdout: "stale miri", stderr: "" }),
-    });
-    await flushMicrotasks();
-    assert.equal(stdout.textContent, "ctrl-enter won");
-  },
-);
+  miriReq2.deferred.resolve({
+    ok: true,
+    status: 200,
+    json: () => Promise.resolve({ stdout: "stale miri", stderr: "" }),
+  });
+  await flushMicrotasks();
+  assert.equal(stdout.textContent, "ctrl-enter won");
+});
 
-test(
-  "save-playgrounds.js only edits editable blocks and preserves indices",
-  () => {
+test("save-playgrounds.js only edits editable blocks and preserves indices", () => {
   const document = new FakeDocument();
   const { code: nonEditable } = createPlayground(document, {
     codeText: "fn readonly() {}",

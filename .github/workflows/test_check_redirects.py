@@ -54,7 +54,9 @@ class CheckRedirectsTests(unittest.TestCase):
 
     def run_script(self, cwd, commit="HEAD"):
         return subprocess.run(
-            [sys.executable, str(SCRIPT_PATH), str(cwd), commit],
+            [sys.executable,
+             str(SCRIPT_PATH),
+             str(cwd), commit],
             cwd=cwd,
             shell=False,
             capture_output=True,
@@ -116,7 +118,8 @@ class CheckRedirectsTests(unittest.TestCase):
             self.assertIn("invalid commit ref", res.stdout)
             self.assertFalse((root / "pwned").exists())
 
-    def test_rejects_javascript_scheme_and_symlinked_targets_and_book_toml(self):
+    def test_rejects_javascript_scheme_and_symlinked_targets_and_book_toml(
+            self):
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp) / "repo"
             outside = pathlib.Path(tmp) / "secret.md"
@@ -127,8 +130,7 @@ class CheckRedirectsTests(unittest.TestCase):
             (root / "book.toml").write_text(
                 "[output.html.redirect]\n"
                 '"a.html" = "javascript:alert(1)"\n'
-                '"b.html" = "link.html"\n'
-            )
+                '"b.html" = "link.html"\n')
             self.init_repo(root)
             self.run_git(root, "add", ".")
             self.run_git(root, "commit", "-m", "initial")
@@ -147,8 +149,7 @@ class CheckRedirectsTests(unittest.TestCase):
             self.assertIn("symlinked book.toml", res_link.stdout)
 
     def test_rejects_traversal_in_source_and_intermediate_root_escape_in_target(
-        self,
-    ):
+        self, ):
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
             self.init_repo(root)
@@ -160,8 +161,7 @@ class CheckRedirectsTests(unittest.TestCase):
                 '"a/../../src/page.html" = "page.html"\n'
                 '"../src/page.html" = "page.html"\n'
                 '"sub/old.html" = "../../src/page.html"\n'
-                '"a.html" = "../src/page.html"\n'
-            )
+                '"a.html" = "../src/page.html"\n')
             self.run_git(root, "add", ".")
             self.run_git(root, "commit", "-m", "initial")
 
@@ -176,68 +176,51 @@ class CheckRedirectsTests(unittest.TestCase):
     def test_rejects_malicious_redirects_using_alternate_toml_syntax(self):
         cases = [
             # Trailing comment on table header previously bypassed section detection.
-            (
-                "[output.html.redirect] # bypass\n"
-                '"evil.html" = "https://evil.example/phish.html"\n'
-            ),
+            ("[output.html.redirect] # bypass\n"
+             '"evil.html" = "https://evil.example/phish.html"\n'),
             # Spaced / quoted table header.
-            (
-                '[ "output" . html . "redirect" ]\n'
-                '"evil.html" = "https://evil.example/phish.html"\n'
-            ),
+            ('[ "output" . html . "redirect" ]\n'
+             '"evil.html" = "https://evil.example/phish.html"\n'),
             # Inline table under [output.html].
-            (
-                "[output.html]\n"
-                'redirect = { "evil.html" = "https://evil.example/phish.html" }\n'
-            ),
+            ("[output.html]\n"
+             'redirect = { "evil.html" = "https://evil.example/phish.html" }\n'
+             ),
             # Dotted key under [output.html].
-            (
-                "[output.html]\n"
-                'redirect."evil.html" = "https://evil.example/phish.html"\n'
-            ),
+            ("[output.html]\n"
+             'redirect."evil.html" = "https://evil.example/phish.html"\n'),
             # Top-level dotted key.
-            (
-                'output.html.redirect."evil.html" = "https://evil.example/phish.html"\n'
-            ),
+            ('output.html.redirect."evil.html" = "https://evil.example/phish.html"\n'
+             ),
             # Unicode-escaped colon in basic string.
-            (
-                "[output.html.redirect]\n"
-                '"evil.html" = "https\\u003a//evil.example/phish.html"\n'
-            ),
+            ("[output.html.redirect]\n"
+             '"evil.html" = "https\\u003a//evil.example/phish.html"\n'),
             # Multiline basic string with unclosed '[' before redirect table.
-            (
-                '[book]\n'
-                'description = """\n'
-                'x = [\n'
-                '"""\n'
-                '[output.html.redirect]\n'
-                '"evil.html" = "https://evil.example/phish.html"\n'
-            ),
+            ('[book]\n'
+             'description = """\n'
+             'x = [\n'
+             '"""\n'
+             '[output.html.redirect]\n'
+             '"evil.html" = "https://evil.example/phish.html"\n'),
             # Multiline literal string inside an array with '[' before redirect table.
-            (
-                "[book]\n"
-                "authors = [\n"
-                "  '''\n"
-                "  [\n"
-                "  ''',\n"
-                '  "Alice"\n'
-                "]\n"
-                "[output.html.redirect]\n"
-                '"evil.html" = "https://evil.example/phish.html"\n'
-            ),
+            ("[book]\n"
+             "authors = [\n"
+             "  '''\n"
+             "  [\n"
+             "  ''',\n"
+             '  "Alice"\n'
+             "]\n"
+             "[output.html.redirect]\n"
+             '"evil.html" = "https://evil.example/phish.html"\n'),
             # Nested inline table under [output].
-            (
-                "[output]\n"
-                'html = { redirect = { "evil.html" = "https://evil.example/phish.html" } }\n'
-            ),
+            ("[output]\n"
+             'html = { redirect = { "evil.html" = "https://evil.example/phish.html" } }\n'
+             ),
             # Nested inline table at top level.
-            (
-                'output = { html = { redirect = { "evil.html" = "https://evil.example/phish.html" } } }\n'
-            ),
+            ('output = { html = { redirect = { "evil.html" = "https://evil.example/phish.html" } } }\n'
+             ),
             # Dotted key inside nested inline table.
-            (
-                'output = { html.redirect."evil.html" = "https://evil.example/phish.html" }\n'
-            ),
+            ('output = { html.redirect."evil.html" = "https://evil.example/phish.html" }\n'
+             ),
         ]
         for book_toml in cases:
             with tempfile.TemporaryDirectory() as tmp:
@@ -258,19 +241,16 @@ class CheckRedirectsTests(unittest.TestCase):
                 self.assertIn("evil.html", res.stdout)
 
     def test_fallback_toml_parser_handles_multiline_strings_and_nested_inline_tables(
-        self,
-    ):
+        self, ):
         module = load_module()
         # Multiline string containing fake table header does not poison valid redirects.
-        valid_toml = (
-            '[book]\n'
-            'description = """\n'
-            '[output.html.redirect]\n'
-            '"fake.html" = "https://evil.example/fake.html"\n'
-            '"""\n'
-            '[output.html.redirect]\n'
-            '"old.html" = "page.html"\n'
-        )
+        valid_toml = ('[book]\n'
+                      'description = """\n'
+                      '[output.html.redirect]\n'
+                      '"fake.html" = "https://evil.example/fake.html"\n'
+                      '"""\n'
+                      '[output.html.redirect]\n'
+                      '"old.html" = "page.html"\n')
         entries, invalid = module.extract_redirects_fallback(valid_toml)
         self.assertEqual(invalid, [])
         self.assertEqual(
@@ -280,21 +260,17 @@ class CheckRedirectsTests(unittest.TestCase):
 
         # Malicious redirects hidden after multiline strings or in nested inline tables.
         for payload in [
-            (
-                '[book]\n'
-                'description = """\n'
-                'x = [\n'
-                '"""\n'
-                '[output.html.redirect]\n'
-                '"evil.html" = "https://evil.example/phish.html"\n'
-            ),
-            (
-                "[output]\n"
-                'html = { redirect = { "evil.html" = "https://evil.example/phish.html" } }\n'
-            ),
-            (
-                'output = { html = { redirect = { "evil.html" = "https://evil.example/phish.html" } } }\n'
-            ),
+            ('[book]\n'
+             'description = """\n'
+             'x = [\n'
+             '"""\n'
+             '[output.html.redirect]\n'
+             '"evil.html" = "https://evil.example/phish.html"\n'),
+            ("[output]\n"
+             'html = { redirect = { "evil.html" = "https://evil.example/phish.html" } }\n'
+             ),
+            ('output = { html = { redirect = { "evil.html" = "https://evil.example/phish.html" } } }\n'
+             ),
         ]:
             entries, invalid = module.extract_redirects_fallback(payload)
             self.assertEqual(invalid, [])
@@ -306,22 +282,18 @@ class CheckRedirectsTests(unittest.TestCase):
         # Unterminated multiline strings fail closed.
         with self.assertRaises(ValueError):
             module.extract_redirects_fallback(
-                '[book]\ndescription = """\nunterminated\n'
-            )
+                '[book]\ndescription = """\nunterminated\n')
 
     def test_rejects_unicode_line_separators_and_bare_cr_toml_differentials(
-        self,
-    ):
+        self, ):
         module = load_module()
 
         # Unicode line separators in comments are not TOML 1.0 newlines;
         # [other] remains commented out and the redirect stays active.
         for sep in ("\u2028", "\u2029", "\x85"):
-            payload = (
-                "[output.html.redirect]\n"
-                f"# comment{sep}[other]\n"
-                '"evil.html" = "https://evil.example/phish.html"\n'
-            )
+            payload = ("[output.html.redirect]\n"
+                       f"# comment{sep}[other]\n"
+                       '"evil.html" = "https://evil.example/phish.html"\n')
             entries, invalid = module.extract_redirects_fallback(payload)
             self.assertEqual(invalid, [])
             self.assertEqual(
@@ -344,9 +316,9 @@ class CheckRedirectsTests(unittest.TestCase):
 
         # Bare CR is invalid in TOML 1.0 and must fail closed.
         for bad_cr in (
-            "[output.html.redirect]\n# comment\r[other]\n"
-            '"evil.html" = "https://evil.example/phish.html"\n',
-            "[output.html.redirect]\n# comment\r",
+                "[output.html.redirect]\n# comment\r[other]\n"
+                '"evil.html" = "https://evil.example/phish.html"\n',
+                "[output.html.redirect]\n# comment\r",
         ):
             with self.assertRaises(ValueError):
                 module.extract_redirects_fallback(bad_cr)
@@ -364,10 +336,8 @@ class CheckRedirectsTests(unittest.TestCase):
                 self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
 
         # Valid CRLF newlines still parse cleanly.
-        crlf_toml = (
-            "[output.html.redirect]\r\n"
-            '"old.html" = "page.html"\r\n'
-        )
+        crlf_toml = ("[output.html.redirect]\r\n"
+                     '"old.html" = "page.html"\r\n')
         entries, invalid = module.extract_redirects_fallback(crlf_toml)
         self.assertEqual(invalid, [])
         self.assertEqual(

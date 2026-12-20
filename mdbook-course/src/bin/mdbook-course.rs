@@ -149,7 +149,8 @@ mod tests {
         )));
         book.items.push(BookItem::Chapter(ch1));
 
-        // First expansion succeeds, second exhausts budget and fails preprocess_book.
+        // First expansion succeeds, second exhausts budget and fails
+        // preprocess_book.
         let err = preprocess_book(book, 120).unwrap_err();
         assert!(format!("{err:#}").contains("output byte budget"));
     }

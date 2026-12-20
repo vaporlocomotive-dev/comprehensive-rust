@@ -49,8 +49,7 @@ MAX_PO_FILE_BYTES = 32 * 1024 * 1024
 
 HUNK_HEADER_RE = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
 POT_CREATION_DATE_ADD_RE = re.compile(
-    r'^\+"POT-Creation-Date:[ \t]*[^ \t"\\\r\n][^"\\\r\n]*\\n"[ \t]*\r?$'
-)
+    r'^\+"POT-Creation-Date:[ \t]*[^ \t"\\\r\n][^"\\\r\n]*\\n"[ \t]*\r?$')
 MSGID_START_RE = re.compile(r"^msgid(?:_plural)?(?:[ \t]|$)")
 EMPTY_MSGID_RE = re.compile(r'^msgid[ \t]+""[ \t]*\r?$')
 EMPTY_QUOTED_LINE_RE = re.compile(r'^""[ \t]*\r?$')
@@ -61,13 +60,8 @@ MSGCTXT_START_RE = re.compile(r"^msgctxt(?:[ \t]|$)")
 
 def resolve_safe_po_path(repo_root, filename, max_bytes=MAX_PO_FILE_BYTES):
     """Validate that `filename` is a regular, non-symlink file within `repo_root`."""
-    if (
-        not filename
-        or "\0" in filename
-        or "\\" in filename
-        or os.path.isabs(filename)
-        or filename.startswith("/")
-    ):
+    if (not filename or "\0" in filename or "\\" in filename
+            or os.path.isabs(filename) or filename.startswith("/")):
         raise ValueError(f"Unsafe .po path: {filename!r}")
 
     parts = filename.split("/")
@@ -79,15 +73,16 @@ def resolve_safe_po_path(repo_root, filename, max_bytes=MAX_PO_FILE_BYTES):
     for part in parts:
         current = os.path.join(current, part)
         if os.path.islink(current):
-            raise ValueError(f"Refusing to follow symlink in .po path: {filename!r}")
+            raise ValueError(
+                f"Refusing to follow symlink in .po path: {filename!r}")
 
     st = os.lstat(current)
     if not stat.S_ISREG(st.st_mode):
-        raise ValueError(f"Refusing to read non-regular .po file: {filename!r}")
+        raise ValueError(
+            f"Refusing to read non-regular .po file: {filename!r}")
     if st.st_size > max_bytes:
         raise ValueError(
-            f".po file {filename!r} exceeds maximum size of {max_bytes} bytes"
-        )
+            f".po file {filename!r} exceeds maximum size of {max_bytes} bytes")
 
     resolved = os.path.realpath(current)
     if not (resolved == root_real or resolved.startswith(root_real + os.sep)):
@@ -100,11 +95,11 @@ def read_po_lines_bounded(path, max_bytes=MAX_PO_FILE_BYTES):
     lines = []
     total_bytes = 0
     with open(
-        path,
-        "r",
-        encoding="utf-8",
-        errors="surrogateescape",
-        newline="\n",
+            path,
+            "r",
+            encoding="utf-8",
+            errors="surrogateescape",
+            newline="\n",
     ) as f:
         while True:
             line = f.readline()
@@ -172,8 +167,7 @@ def find_header_msgstr_range(po_lines):
             if EMPTY_MSGID_RE.match(stripped):
                 state = "in_header_msgid"
             elif MSGID_START_RE.match(stripped) or MSGCTXT_START_RE.match(
-                stripped
-            ):
+                    stripped):
                 return 1, idx - 1
         elif state == "in_header_msgid":
             if HEADER_MSGSTR_RE.match(stripped):
@@ -200,9 +194,9 @@ def find_header_end_line(po_lines):
     return end_line
 
 
-def has_header_pot_creation_date_change(
-    diff_stdout, header_end_line, header_start_line=1
-):
+def has_header_pot_creation_date_change(diff_stdout,
+                                        header_end_line,
+                                        header_start_line=1):
     """Return True only if POT-Creation-Date changed inside the PO header block."""
     new_line = None
     for raw_line in split_po_lines_lf(diff_stdout):
@@ -216,10 +210,8 @@ def has_header_pot_creation_date_change(
         if line.startswith("+++ ") or line.startswith("--- "):
             continue
         if line.startswith("+"):
-            if (
-                header_start_line <= new_line <= header_end_line
-                and POT_CREATION_DATE_ADD_RE.match(line)
-            ):
+            if (header_start_line <= new_line <= header_end_line
+                    and POT_CREATION_DATE_ADD_RE.match(line)):
                 return True
             new_line += 1
         elif line.startswith("-"):
@@ -263,12 +255,9 @@ def find_msgid_lines(po_lines):
         stripped = line.lstrip(" \t")
         if MSGID_START_RE.match(stripped):
             saw_msgid = True
-        elif (
-            MSGSTR_START_RE.match(stripped)
-            or MSGCTXT_START_RE.match(stripped)
-            or stripped.startswith("#")
-            or stripped.strip() == ""
-        ):
+        elif (MSGSTR_START_RE.match(stripped)
+              or MSGCTXT_START_RE.match(stripped) or stripped.startswith("#")
+              or stripped.strip() == ""):
             saw_msgid = False
         elif not stripped.startswith('"'):
             saw_msgid = False
@@ -316,9 +305,9 @@ def main():
         )
         diff_text = decode_git_output(diff_content.stdout)
         if has_header_pot_creation_date_change(
-            diff_text,
-            header_end_line,
-            header_start_line=header_start_line,
+                diff_text,
+                header_end_line,
+                header_start_line=header_start_line,
         ):
             print(
                 f"Assuming {filename} was changed automatically, skipping msgid check"
@@ -334,17 +323,16 @@ def main():
         changed_lines = {
             i + 1
             for i, line in enumerate(
-                split_po_lines_lf(decode_git_output(blame.stdout))
-            )
+                split_po_lines_lf(decode_git_output(blame.stdout)))
             if line.startswith("00000000")
         }
 
         # Look for a changed line within a `msgid` / `msgid_plural` block.
         changed_msgid_lines = sorted(
-            find_msgid_lines(po_lines) & changed_lines
-        )
+            find_msgid_lines(po_lines) & changed_lines)
         if changed_msgid_lines:
-            print(f"Changed msgid in file {filename}:{changed_msgid_lines[0]}!")
+            print(
+                f"Changed msgid in file {filename}:{changed_msgid_lines[0]}!")
             print(
                 "Please read https://github.com/google/comprehensive-rust/blob/main/TRANSLATIONS.md#creating-and-updating-translations."
             )
@@ -360,8 +348,7 @@ def main():
                 print(f"Error inspecting base {filename}: {err}")
                 return 1
             deleted_msgid_lines = sorted(
-                find_msgid_lines(base_po_lines) & deleted_lines
-            )
+                find_msgid_lines(base_po_lines) & deleted_lines)
             if deleted_msgid_lines:
                 print(
                     f"Changed msgid in file {filename}:{deleted_msgid_lines[0]} (deleted)!"

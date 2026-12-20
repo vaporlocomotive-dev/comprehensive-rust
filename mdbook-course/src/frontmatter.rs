@@ -27,6 +27,8 @@ const MAX_YAML_INDENT: usize = 16;
 #[derive(Deserialize, Debug, Default, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct Frontmatter {
+    // Older historical snapshots (before upstream #2903) used `Minutes: 5`.
+    #[serde(alias = "Minutes")]
     pub minutes: Option<u64>,
     pub target_minutes: Option<u64>,
     pub course: Option<String>,
@@ -330,6 +332,17 @@ mod tests {
     }
 
     #[test]
+    fn accepts_historical_minutes_alias_and_rejects_unknown_fields() {
+        let chapter = chapter_with("---\nMinutes: 5\n---\n# Generic Traits\n");
+        let (fm, content) = split_frontmatter(&chapter).unwrap();
+        assert_eq!(fm.minutes, Some(5));
+        assert_eq!(content.trim(), "# Generic Traits");
+
+        let unknown = chapter_with("---\nunknown_key: 1\n---\n# Slide\n");
+        assert!(split_frontmatter(&unknown).is_err());
+    }
+
+    #[test]
     fn rejects_yaml_anchor_and_alias_bomb() {
         let bomb = "---\na: &a [\"x\", \"x\", \"x\"]\nb: &b [*a, *a, *a]\ncourse: *b\n---\n# Slide\n";
         let err = split_frontmatter(&chapter_with(bomb)).unwrap_err();
@@ -397,28 +410,33 @@ mod tests {
             // Block scalars must be rejected.
             "course: |\n  Rust",
             "course: >\n  Rust",
-            // Non-ASCII whitespace must not spoof a YAML comment before anchors/nesting.
+            // Non-ASCII whitespace must not spoof a YAML comment before
+            // anchors/nesting.
             "a\u{00A0}#: &a [\"x\", \"x\"]",
             "\u{3000}#: [[[[[1]]]]]",
-            // Block-context commas and mid-scalar brackets/braces must not enter quoted mode.
+            // Block-context commas and mid-scalar brackets/braces must not enter
+            // quoted mode.
             "foo, 'bar: &a [\"x\", \"x\"] # '",
             "foo, \"bar: [[[[[1]]]]] # \"",
             "a['b: &a [\"x\", \"x\"] # '",
             "a{'b: &a [\"x\", \"x\"] # '",
             // Flow-context dash must not desync quote mode.
             "[- 'a: &a [\"x\", \"x\"] # ']",
-            // Leading UTF-8 BOM must not mask anchors, aliases, tags, or merge keys.
+            // Leading UTF-8 BOM must not mask anchors, aliases, tags, or merge
+            // keys.
             "\u{FEFF}&a [\"x\", \"x\"]",
             "\u{FEFF}<<: { minutes: 5 }",
             "\u{FEFF}!!str foo",
-            // Document markers with trailing comments, directives, and unclosed flows.
+            // Document markers with trailing comments, directives, and unclosed
+            // flows.
             "--- # comment\ncourse: Rust",
             "... # comment",
             "%YAML 1.2",
             "%TAG !e! tag:example.com,2000:",
             "course: [1, 2",
-            // JSON-like unspaced colons after quoted scalars or flow collections must
-            // not bypass flow nesting, unclosed-flow, or block-scalar checks.
+            // JSON-like unspaced colons after quoted scalars or flow collections
+            // must not bypass flow nesting, unclosed-flow, or
+            // block-scalar checks.
             "\"a\":[[[[[1]]]]]",
             "'a':[[[[[1]]]]]",
             "[]:[[[[[1]]]]]",
@@ -445,7 +463,8 @@ mod tests {
             );
         }
 
-        // Plain scalars containing apostrophes, commas, brackets, and CRLF remain valid.
+        // Plain scalars containing apostrophes, commas, brackets, and CRLF remain
+        // valid.
         let chapter = chapter_with(
             "---\r\ncourse: Don't panic, Rust [2024]\r\nsession: \"Rust & Safety\"\r\nminutes: 5\r\n---\r\n# Slide\r\n",
         );

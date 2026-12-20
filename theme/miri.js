@@ -243,8 +243,7 @@
             out.includes("error: memory leaked") &&
             !out.includes("Undefined Behavior")
           ) {
-            out =
-              "Remember: Leaking is not UB. Sound code can leak.\n\n" + out;
+            out = "Remember: Leaking is not UB. Sound code can leak.\n\n" + out;
           }
           if (out.includes("can't call foreign function")) {
             out =

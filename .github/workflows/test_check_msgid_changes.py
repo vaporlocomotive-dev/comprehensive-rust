@@ -89,9 +89,9 @@ class CheckMsgidChangesTests(unittest.TestCase):
                 )
 
             with mock.patch.object(module.os, "getcwd", return_value=tmp):
-                with mock.patch.object(
-                    module.subprocess, "run", side_effect=fake_run
-                ):
+                with mock.patch.object(module.subprocess,
+                                       "run",
+                                       side_effect=fake_run):
                     self.assertEqual(module.main(), 0)
 
             self.assertEqual(len(calls), 3)
@@ -188,15 +188,11 @@ class CheckMsgidChangesTests(unittest.TestCase):
                 encoding="utf-8",
             )
             raw_file = tmp_path / "raw.po"
-            raw_file.write_bytes(
-                b'# raw \xff\nmsgid "ok"\nmsgstr "v1"\n',
-            )
+            raw_file.write_bytes(b'# raw \xff\nmsgid "ok"\nmsgstr "v1"\n', )
             self.run_git(tmp, "add", "--", "sep.po", "raw.po")
             self.run_git(tmp, "commit", "-m", "initial")
 
-            raw_file.write_bytes(
-                b'# raw \xff\nmsgid "ok"\nmsgstr "v2"\n',
-            )
+            raw_file.write_bytes(b'# raw \xff\nmsgid "ok"\nmsgstr "v2"\n', )
             self.assertEqual(self.run_script(tmp).returncode, 0)
 
             sep_file.write_text(
@@ -245,18 +241,22 @@ class CheckMsgidChangesTests(unittest.TestCase):
             outside = pathlib.Path(tmp) / "outside.po"
             (root / "po").mkdir(parents=True)
             outside.write_text('msgid "x"\nmsgstr "y"\n', encoding="utf-8")
-            (root / "po" / "ok.po").write_text(
-                'msgid "x"\nmsgstr "y"\n', encoding="utf-8"
-            )
+            (root / "po" / "ok.po").write_text('msgid "x"\nmsgstr "y"\n',
+                                               encoding="utf-8")
             (root / "po" / "big.po").write_text("a" * 200, encoding="utf-8")
             os.symlink(outside, root / "po" / "link.po")
 
-            for bad in ["../outside.po", str(outside), "po/link.po", "po/./ok.po"]:
+            for bad in [
+                    "../outside.po",
+                    str(outside), "po/link.po", "po/./ok.po"
+            ]:
                 with self.assertRaises(ValueError):
                     module.resolve_safe_po_path(str(root), bad)
 
             with self.assertRaises(ValueError):
-                module.resolve_safe_po_path(str(root), "po/big.po", max_bytes=64)
+                module.resolve_safe_po_path(str(root),
+                                            "po/big.po",
+                                            max_bytes=64)
 
     def test_handles_malformed_po_without_bleeding_msgid_state(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -354,8 +354,7 @@ class CheckMsgidChangesTests(unittest.TestCase):
                 b'"POT-Creation-Date: 2026-01-01\\n"\n\n'
                 b'# note\rcont\n'
                 b'msgid "orig"\n'
-                b'msgstr "val"\n',
-            )
+                b'msgstr "val"\n', )
             self.run_git(tmp, "add", "--", "ko.po")
             self.run_git(tmp, "commit", "-m", "initial")
 
@@ -366,8 +365,7 @@ class CheckMsgidChangesTests(unittest.TestCase):
                 b'"POT-Creation-Date: 2026-01-01\\n"\n\n'
                 b'# note\rcont\n'
                 b'msgid "tampered"\n'
-                b'msgstr "val"\n',
-            )
+                b'msgstr "val"\n', )
             res = self.run_script(tmp)
             self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
             self.assertIn("Changed msgid in file ko.po:6", res.stdout)
@@ -380,8 +378,7 @@ class CheckMsgidChangesTests(unittest.TestCase):
                 b'msgstr ""\n'
                 b'"POT-Creation-Date: 2026-01-01\\n"\n\n'
                 b'msgid "orig"\n'
-                b'msgstr "val"\n',
-            )
+                b'msgstr "val"\n', )
             self.run_git(tmp, "add", "--", "ko.po")
             self.run_git(tmp, "commit", "-m", "reset")
 
@@ -391,12 +388,10 @@ class CheckMsgidChangesTests(unittest.TestCase):
                 b'msgstr ""\n'
                 b'"POT-Creation-Date: 2026-01-01\\n"\n\n'
                 b'msgid "tampered"\n'
-                b'msgstr "val"\n',
-            )
+                b'msgstr "val"\n', )
             res_diff = self.run_script(tmp)
-            self.assertEqual(
-                res_diff.returncode, 1, res_diff.stdout + res_diff.stderr
-            )
+            self.assertEqual(res_diff.returncode, 1,
+                             res_diff.stdout + res_diff.stderr)
             self.assertIn("Changed msgid in file ko.po:6", res_diff.stdout)
 
     def test_rejects_pot_creation_date_spoofing_before_header_msgid(self):
@@ -435,22 +430,21 @@ class CheckMsgidChangesTests(unittest.TestCase):
         regex = module.POT_CREATION_DATE_ADD_RE
 
         for valid in [
-            '+"POT-Creation-Date: 2026-01-01\\n"',
-            '+"POT-Creation-Date: 2026-01-01 12:34+0000\\n"\r',
-            '+"POT-Creation-Date:2026-01-01\\n"  ',
-            '+"POT-Creation-Date:\t2026-01-01\\n"',
+                '+"POT-Creation-Date: 2026-01-01\\n"',
+                '+"POT-Creation-Date: 2026-01-01 12:34+0000\\n"\r',
+                '+"POT-Creation-Date:2026-01-01\\n"  ',
+                '+"POT-Creation-Date:\t2026-01-01\\n"',
         ]:
             self.assertIsNotNone(regex.match(valid), f"should match {valid!r}")
 
         for invalid in [
-            '+"POT-Creation-Date:\\n"',
-            '+"POT-Creation-Date:   \\n"',
-            '+"POT-Creation-Date:\t \t\\n"',
-            '+"POT-Creation-Date: 2026-01-01"',
+                '+"POT-Creation-Date:\\n"',
+                '+"POT-Creation-Date:   \\n"',
+                '+"POT-Creation-Date:\t \t\\n"',
+                '+"POT-Creation-Date: 2026-01-01"',
         ]:
-            self.assertIsNone(
-                regex.match(invalid), f"should reject {invalid!r}"
-            )
+            self.assertIsNone(regex.match(invalid),
+                              f"should reject {invalid!r}")
 
         payload = '+"POT-Creation-Date:' + (" " * 100_000) + "!"
         start = time.monotonic()
@@ -460,31 +454,28 @@ class CheckMsgidChangesTests(unittest.TestCase):
         self.assertLess(elapsed, 0.1)
 
     def test_rejects_deleted_msgid_continuation_and_stanza_allows_msgstr_deletion(
-        self,
-    ):
+        self, ):
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = pathlib.Path(tmp)
             self.init_repo(tmp)
             po_file = tmp_path / "ko.po"
-            base_content = (
-                'msgid ""\n'
-                'msgstr ""\n'
-                '"POT-Creation-Date: 2026-01-01\\n"\n\n'
-                'msgid ""\n'
-                '"first line "\n'
-                '"second line"\n'
-                'msgstr ""\n'
-                '"trans line 1 "\n'
-                '"trans line 2"\n\n'
-                'msgid "one item"\n'
-                'msgid_plural ""\n'
-                '"many "\n'
-                '"items"\n'
-                'msgstr[0] "one"\n'
-                'msgstr[1] "many"\n\n'
-                'msgid "removable"\n'
-                'msgstr "removable_tr"\n'
-            )
+            base_content = ('msgid ""\n'
+                            'msgstr ""\n'
+                            '"POT-Creation-Date: 2026-01-01\\n"\n\n'
+                            'msgid ""\n'
+                            '"first line "\n'
+                            '"second line"\n'
+                            'msgstr ""\n'
+                            '"trans line 1 "\n'
+                            '"trans line 2"\n\n'
+                            'msgid "one item"\n'
+                            'msgid_plural ""\n'
+                            '"many "\n'
+                            '"items"\n'
+                            'msgstr[0] "one"\n'
+                            'msgstr[1] "many"\n\n'
+                            'msgid "removable"\n'
+                            'msgstr "removable_tr"\n')
             po_file.write_text(base_content, encoding="utf-8")
             self.run_git(tmp, "add", "--", "ko.po")
             self.run_git(tmp, "commit", "-m", "initial")
@@ -504,22 +495,19 @@ class CheckMsgidChangesTests(unittest.TestCase):
                 encoding="utf-8",
             )
             res_plural = self.run_script(tmp)
-            self.assertEqual(
-                res_plural.returncode, 1, res_plural.stdout + res_plural.stderr
-            )
+            self.assertEqual(res_plural.returncode, 1,
+                             res_plural.stdout + res_plural.stderr)
             self.assertIn("Changed msgid in file ko.po:15", res_plural.stdout)
 
             # Deleting an entire msgid/msgstr stanza must fail.
             po_file.write_text(
                 base_content.replace(
-                    '\nmsgid "removable"\nmsgstr "removable_tr"\n', "\n"
-                ),
+                    '\nmsgid "removable"\nmsgstr "removable_tr"\n', "\n"),
                 encoding="utf-8",
             )
             res_stanza = self.run_script(tmp)
-            self.assertEqual(
-                res_stanza.returncode, 1, res_stanza.stdout + res_stanza.stderr
-            )
+            self.assertEqual(res_stanza.returncode, 1,
+                             res_stanza.stdout + res_stanza.stderr)
             self.assertIn("Changed msgid in file ko.po:19", res_stanza.stdout)
 
             # Deleting a msgstr continuation line must still be allowed.
@@ -528,9 +516,8 @@ class CheckMsgidChangesTests(unittest.TestCase):
                 encoding="utf-8",
             )
             res_msgstr = self.run_script(tmp)
-            self.assertEqual(
-                res_msgstr.returncode, 0, res_msgstr.stdout + res_msgstr.stderr
-            )
+            self.assertEqual(res_msgstr.returncode, 0,
+                             res_msgstr.stdout + res_msgstr.stderr)
 
 
 if __name__ == "__main__":

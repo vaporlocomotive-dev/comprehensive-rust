@@ -58,15 +58,10 @@ class InvalidRedirectEntry:
 
 
 def is_safe_relative_redirect(path):
-    if (
-        not path
-        or "\0" in path
-        or "\\" in path
-        or ":" in path
-        or "?" in path
-        or "#" in path
-        or any(ord(ch) < 0x20 or ord(ch) == 0x7F or ch.isspace() for ch in path)
-    ):
+    if (not path or "\0" in path or "\\" in path or ":" in path or "?" in path
+            or "#" in path or any(
+                ord(ch) < 0x20 or ord(ch) == 0x7F or ch.isspace()
+                for ch in path)):
         return False
     if os.path.isabs(path) or path.startswith("/"):
         return False
@@ -110,10 +105,8 @@ def md_to_html_redirect_source(md_file):
 
 
 def html_redirect_target_to_md(redirect_source, redirect_target):
-    if not (
-        is_safe_relative_redirect(redirect_source)
-        and is_safe_relative_redirect(redirect_target)
-    ):
+    if not (is_safe_relative_redirect(redirect_source)
+            and is_safe_relative_redirect(redirect_target)):
         return None
     if os.path.islink("src"):
         return None
@@ -123,11 +116,9 @@ def html_redirect_target_to_md(redirect_source, redirect_target):
         return None
 
     redirect_target_md_file = replace_suffix(redirect_target, ".html", ".md")
-    target_stripped = (
-        redirect_target_md_file[:-1]
-        if redirect_target_md_file.endswith("/")
-        else redirect_target_md_file
-    )
+    target_stripped = (redirect_target_md_file[:-1]
+                       if redirect_target_md_file.endswith("/") else
+                       redirect_target_md_file)
     if not target_stripped:
         return None
     target_parts = target_stripped.split("/")
@@ -145,9 +136,8 @@ def html_redirect_target_to_md(redirect_source, redirect_target):
         else:
             resolved_parts.append(part)
 
-    candidate = (
-        os.path.join("src", *resolved_parts) if resolved_parts else "src"
-    )
+    candidate = (os.path.join("src", *resolved_parts)
+                 if resolved_parts else "src")
     if not is_within_directory(candidate, "src"):
         return None
     if has_symlink_component(candidate, "src"):
@@ -161,7 +151,8 @@ def parse_toml_string(text, start=0):
     quote = text[start]
     if quote == "'":
         if text.startswith("'''", start):
-            raise ValueError("Multiline literal strings are not supported here")
+            raise ValueError(
+                "Multiline literal strings are not supported here")
         end = text.find("'", start + 1)
         if end == -1:
             raise ValueError("Unterminated literal string")
@@ -196,8 +187,7 @@ def parse_toml_string(text, start=0):
                     width = 4 if esc == "u" else 8
                     hex_digits = text[idx + 1:idx + 1 + width]
                     if len(hex_digits) != width or not re.fullmatch(
-                        r"[0-9A-Fa-f]+", hex_digits
-                    ):
+                            r"[0-9A-Fa-f]+", hex_digits):
                         raise ValueError("Invalid Unicode escape")
                     codepoint = int(hex_digits, 16)
                     if codepoint > 0x10FFFF or 0xD800 <= codepoint <= 0xDFFF:
@@ -293,7 +283,8 @@ def split_top_level_commas(text):
         elif ch in "]}":
             depth -= 1
             if depth < 0:
-                raise ValueError("Unbalanced closing delimiter in inline table")
+                raise ValueError(
+                    "Unbalanced closing delimiter in inline table")
         elif ch == "," and depth == 0:
             items.append(text[start:idx])
             start = idx + 1
@@ -356,7 +347,8 @@ def consume_multiline_string_body(line, idx, quote_delim):
             while end < n and line[end] == quote_char:
                 end += 1
             if end - idx > 5:
-                raise ValueError("Invalid closing delimiter in multiline string")
+                raise ValueError(
+                    "Invalid closing delimiter in multiline string")
             return end, True
         idx += 1
     return n, False
@@ -429,9 +421,8 @@ def scan_toml_line(line, multiline_quote):
     return "".join(out), multiline_quote
 
 
-def extract_inline_table_redirects(
-    prefix_path, table_text, raw_line, entries, invalid_entries
-):
+def extract_inline_table_redirects(prefix_path, table_text, raw_line, entries,
+                                   invalid_entries):
     """Recursively extract [output.html.redirect] entries from inline tables."""
     stripped = table_text.strip()
     if not stripped.startswith("{"):
@@ -440,8 +431,7 @@ def extract_inline_table_redirects(
                 InvalidRedirectEntry(
                     raw_line.strip(),
                     "[output.html.redirect] must be a table of string pairs",
-                )
-            )
+                ))
         return
     if not stripped.endswith("}"):
         raise ValueError("Unterminated inline table")
@@ -455,8 +445,8 @@ def extract_inline_table_redirects(
         if item_split is None:
             if prefix_path[:3] == REDIRECT_SECTION:
                 invalid_entries.append(
-                    InvalidRedirectEntry(item_stripped, 'Only one "=" expected')
-                )
+                    InvalidRedirectEntry(item_stripped,
+                                         'Only one "=" expected'))
             continue
         sub_lhs, sub_rhs = item_split
         sub_rhs_stripped = sub_rhs.strip()
@@ -469,10 +459,8 @@ def extract_inline_table_redirects(
                 entries,
                 invalid_entries,
             )
-        elif (
-            len(full_path) < len(REDIRECT_SECTION)
-            and REDIRECT_SECTION[:len(full_path)] == full_path
-        ):
+        elif (len(full_path) < len(REDIRECT_SECTION)
+              and REDIRECT_SECTION[:len(full_path)] == full_path):
             if sub_rhs_stripped.startswith("{"):
                 extract_inline_table_redirects(
                     full_path,
@@ -487,19 +475,16 @@ def extract_inline_table_redirects(
                     InvalidRedirectEntry(
                         item_stripped,
                         "Redirect target must be a string",
-                    )
-                )
+                    ))
                 continue
             try:
                 target = parse_toml_string_exact(sub_rhs_stripped)
             except ValueError as err:
                 invalid_entries.append(
-                    InvalidRedirectEntry(item_stripped, str(err))
-                )
+                    InvalidRedirectEntry(item_stripped, str(err)))
                 continue
             entries.append(
-                (full_path[3], target, f'"{full_path[3]}" = "{target}"')
-            )
+                (full_path[3], target, f'"{full_path[3]}" = "{target}"'))
 
 
 def extract_redirects_fallback(toml_text):
@@ -532,26 +517,24 @@ def extract_redirects_fallback(toml_text):
             elif stripped.endswith("]"):
                 header_body = stripped[1:-1].strip()
             else:
-                raise ValueError(f"Malformed TOML table header: {raw_line.strip()}")
+                raise ValueError(
+                    f"Malformed TOML table header: {raw_line.strip()}")
             current_section = parse_toml_key_path(header_body)
-            if (
-                len(current_section) > 3
-                and current_section[:3] == REDIRECT_SECTION
-            ):
+            if (len(current_section) > 3
+                    and current_section[:3] == REDIRECT_SECTION):
                 invalid_entries.append(
                     InvalidRedirectEntry(
                         raw_line.strip(),
                         "Nested tables are not allowed under [output.html.redirect]",
-                    )
-                )
+                    ))
             continue
 
         split_res = split_unquoted_first(stripped, "=")
         if split_res is None:
             if current_section[:3] == REDIRECT_SECTION:
                 invalid_entries.append(
-                    InvalidRedirectEntry(raw_line.strip(), 'Only one "=" expected')
-                )
+                    InvalidRedirectEntry(raw_line.strip(),
+                                         'Only one "=" expected'))
             continue
 
         lhs, rhs = split_res
@@ -559,19 +542,15 @@ def extract_redirects_fallback(toml_text):
         key_path = current_section + parse_toml_key_path(lhs.strip())
 
         if key_path == REDIRECT_SECTION:
-            extract_inline_table_redirects(
-                key_path, rhs_stripped, raw_line, entries, invalid_entries
-            )
+            extract_inline_table_redirects(key_path, rhs_stripped, raw_line,
+                                           entries, invalid_entries)
             continue
 
-        if (
-            len(key_path) < len(REDIRECT_SECTION)
-            and REDIRECT_SECTION[:len(key_path)] == key_path
-            and rhs_stripped.startswith("{")
-        ):
-            extract_inline_table_redirects(
-                key_path, rhs_stripped, raw_line, entries, invalid_entries
-            )
+        if (len(key_path) < len(REDIRECT_SECTION)
+                and REDIRECT_SECTION[:len(key_path)] == key_path
+                and rhs_stripped.startswith("{")):
+            extract_inline_table_redirects(key_path, rhs_stripped, raw_line,
+                                           entries, invalid_entries)
             continue
 
         if len(key_path) >= 4 and key_path[:3] == REDIRECT_SECTION:
@@ -580,17 +559,16 @@ def extract_redirects_fallback(toml_text):
                     InvalidRedirectEntry(
                         raw_line.strip(),
                         "Redirect target must be a string",
-                    )
-                )
+                    ))
                 continue
             try:
                 target = parse_toml_string_exact(rhs_stripped)
             except ValueError as err:
                 invalid_entries.append(
-                    InvalidRedirectEntry(raw_line.strip(), str(err))
-                )
+                    InvalidRedirectEntry(raw_line.strip(), str(err)))
                 continue
-            entries.append((key_path[3], target, f'"{key_path[3]}" = "{target}"'))
+            entries.append(
+                (key_path[3], target, f'"{key_path[3]}" = "{target}"'))
             continue
 
         bracket_depth = update_bracket_depth(rhs_stripped, bracket_depth)
@@ -631,8 +609,7 @@ def extract_redirects_from_toml(toml_text):
                     InvalidRedirectEntry(
                         f'"{source}" = {target!r}',
                         "Redirect target must be a string",
-                    )
-                )
+                    ))
                 continue
             entries.append((source, target, f'"{source}" = "{target}"'))
         return entries, invalid_entries
@@ -647,8 +624,7 @@ def read_book_toml_lines(book_toml_path, max_bytes=MAX_BOOK_TOML_BYTES):
         raise ValueError(f"{book_toml_path} is not a regular file")
     if st.st_size > max_bytes:
         raise ValueError(
-            f"{book_toml_path} exceeds maximum size of {max_bytes} bytes"
-        )
+            f"{book_toml_path} exceeds maximum size of {max_bytes} bytes")
     lines = []
     total_bytes = 0
     with open(book_toml_path, "r", encoding="utf-8", newline="") as f:
@@ -676,11 +652,9 @@ def main():
         print(f"Error: {repo_root} is not a directory")
         sys.exit(1)
 
-    if (
-        not commit
-        or commit.startswith("-")
-        or any(ord(ch) < 0x20 or ord(ch) == 0x7F or ch.isspace() for ch in commit)
-    ):
+    if (not commit or commit.startswith("-") or any(
+            ord(ch) < 0x20 or ord(ch) == 0x7F or ch.isspace()
+            for ch in commit)):
         print(f"Error: invalid commit ref {commit!r}")
         sys.exit(1)
 
@@ -690,7 +664,10 @@ def main():
     # Get deleted .md files under src/
     try:
         diff_res = subprocess.run(
-            ["git", "diff", "--diff-filter=D", "--name-only", "-z", commit, "--"],
+            [
+                "git", "diff", "--diff-filter=D", "--name-only", "-z", commit,
+                "--"
+            ],
             shell=False,
             check=True,
             stdout=subprocess.PIPE,
@@ -700,8 +677,7 @@ def main():
         sys.exit(1)
 
     deleted_files = [
-        f
-        for f in os.fsdecode(diff_res.stdout).split("\0")
+        f for f in os.fsdecode(diff_res.stdout).split("\0")
         if f.startswith("src/") and f.endswith(".md")
     ]
 
@@ -714,8 +690,7 @@ def main():
     try:
         lines = read_book_toml_lines(book_toml_path)
         redirect_entries, invalid_redirect_entries = extract_redirects_from_toml(
-            "".join(lines)
-        )
+            "".join(lines))
     except (OSError, ValueError) as e:
         print(f"Error reading {book_toml_path}: {e}")
         sys.exit(1)
@@ -725,9 +700,8 @@ def main():
         _, redirect_source_extension = os.path.splitext(redirect_source)
         _, redirect_target_extension = os.path.splitext(redirect_target)
 
-        if (redirect_source_extension not in ALLOWED_REDIRECT_EXTENSIONS
-                or redirect_target_extension
-                not in ALLOWED_REDIRECT_EXTENSIONS):
+        if (redirect_source_extension not in ALLOWED_REDIRECT_EXTENSIONS or
+                redirect_target_extension not in ALLOWED_REDIRECT_EXTENSIONS):
             invalid_redirect_entries.append(
                 InvalidRedirectEntry(
                     line,
