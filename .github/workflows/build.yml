@@ -176,7 +176,19 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
+          fetch-depth: 0
           persist-credentials: false
+      - name: Ensure base ref exists for slide diff
+        env:
+          BASE_REF: ${{ github.base_ref || 'main' }}
+        run: |
+          if ! git show-ref --verify --quiet "refs/heads/${BASE_REF}"; then
+            if git show-ref --verify --quiet "refs/remotes/origin/${BASE_REF}"; then
+              git branch -- "${BASE_REF}" "refs/remotes/origin/${BASE_REF}"
+            else
+              git fetch --no-tags origin -- "+refs/heads/${BASE_REF}:refs/heads/${BASE_REF}"
+            fi
+          fi
       - name: Setup Node
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
