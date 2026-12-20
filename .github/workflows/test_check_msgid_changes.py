@@ -244,12 +244,17 @@ class CheckMsgidChangesTests(unittest.TestCase):
             (root / "po" / "ok.po").write_text('msgid "x"\nmsgstr "y"\n',
                                                encoding="utf-8")
             (root / "po" / "big.po").write_text("a" * 200, encoding="utf-8")
-            os.symlink(outside, root / "po" / "link.po")
 
-            for bad in [
-                    "../outside.po",
-                    str(outside), "po/link.po", "po/./ok.po"
-            ]:
+            bad_paths = ["../outside.po", str(outside), "po/./ok.po"]
+            try:
+                os.symlink(outside, root / "po" / "link.po")
+            except OSError as err:
+                if os.name != "nt" or getattr(err, "winerror", None) != 1314:
+                    raise
+            else:
+                bad_paths.append("po/link.po")
+
+            for bad in bad_paths:
                 with self.assertRaises(ValueError):
                     module.resolve_safe_po_path(str(root), bad)
 
